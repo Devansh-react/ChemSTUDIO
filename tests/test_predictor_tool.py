@@ -44,6 +44,33 @@ def test_payload_ignores_unknown_condition_keys(predictor: ReactionPredictor):
     predictor.close()
 
 
+def test_payload_folds_resolved_reagents_into_reactants(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("MODEL_ENDPOINT", "https://model.example")
+    predictor = ReactionPredictor(
+        {
+            "canonical_smiles": "CCO",
+            "original_smiles": "CCO",
+            "mechanism": "Oxidation",
+            "conditions": {"reagent": "PCC", "solvent": "DCM"},
+        }
+    )
+
+    payload = predictor.build_model_input()
+
+    assert payload["reactants"].startswith("CCO.")
+    assert "Cr" in payload["reactants"]
+    assert "ClCCl" not in payload["reactants"]
+    assert payload["reagent"] == "PCC"
+
+    result = predictor.postprocess({"prediction": "CC=O"})
+    metadata = result["prediction_metadata"]
+    assert metadata["model_reactants"] == payload["reactants"]
+    assert metadata["resolved_reagents"]
+    predictor.close()
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [

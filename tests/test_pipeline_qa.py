@@ -118,6 +118,38 @@ def test_human_review_policy_after_predictor_exhaustion(name, confidence, predic
         assert decision["reason"] == "low_confidence"
 
 
+@pytest.mark.parametrize(
+    ("predictor_retries", "expects_review"),
+    [(2, False), (3, True)],
+    ids=["before_exhaustion", "after_exhaustion"],
+)
+def test_product_validation_failure_recommends_review_after_exhaustion(
+    predictor_retries, expects_review
+):
+    state = create_prediction_state("CCO", {}, "Oxidation")
+    state.update({
+        "confidence": 0.90,
+        "validation_results": {
+            "product_validation": False,
+            "mechanism_validation": True,
+            "retrieved_context_validation": True,
+        },
+        "validation_scores": {"mechanism_score": 0.8, "context_score": 0.8},
+        "retry_count": {
+            "predictor": predictor_retries,
+            "retriever": 0,
+            "verifier": 0,
+            "workflow": predictor_retries,
+        },
+    })
+
+    decision = require_post_prediction_review(state)
+
+    assert decision["interrupt"] is expects_review
+    if expects_review:
+        assert decision["reason"] == "product_validation_failed"
+
+
 def test_predictor_sends_original_smiles_and_conditions(monkeypatch: pytest.MonkeyPatch):
     """The remote model receives original user input and selected conditions."""
     monkeypatch.setenv("MODEL_ENDPOINT", "https://example.invalid")

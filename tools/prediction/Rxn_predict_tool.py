@@ -8,6 +8,11 @@ from dotenv import load_dotenv
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from tools.chemistry.reagent_resolver import (
+    build_model_reactants,
+    collect_reagent_smiles,
+)
+
 load_dotenv()
 
 
@@ -86,6 +91,11 @@ class ReactionPredictor:
         # is optional and must not prevent valid prediction requests.
         self.predict_endpoint = f"{self.base_url}/predict"
 
+        # Filled by build_model_input(); surfaced in prediction metadata so
+        # the verifier can apply the same atom budget the model saw.
+        self.model_reactants: str | None = None
+        self.resolved_reagents: list[str] = []
+
     # --------------------------------------------------
     # Health Check
     # --------------------------------------------------
@@ -111,12 +121,21 @@ class ReactionPredictor:
 
     def build_model_input(self) -> Dict[str, Any]:
 
+        conditions = self.request.get("conditions", {})
+        base_reactants = self.request.get(
+            "original_smiles", self.request["canonical_smiles"]
+        )
+
+        # The deployed endpoint only accepts `reactants` and `mechanism`.
+        # Fold resolvable reagents into the reactants string so oxidants,
+        # reductants and catalysts actually reach the model.
+        self.model_reactants = build_model_reactants(base_reactants, conditions)
+        self.resolved_reagents = collect_reagent_smiles(conditions)
+
         payload = {
-            "reactants": self.request.get("original_smiles", self.request["canonical_smiles"]),
+            "reactants": self.model_reactants,
             "mechanism": self.request["mechanism"],
         }
-
-        conditions = self.request.get("conditions", {})
 
         optional_fields = [
 
@@ -125,7 +144,10 @@ class ReactionPredictor:
             "solvent",
             "catalyst",
             "time",
+            "reagent",
             "reagents",
+            "oxidant",
+            "reducing_agent",
             "metadata"
         ]
 
@@ -244,6 +266,14 @@ class ReactionPredictor:
                             "conditions"
                         )
                     ),
+
+                "model_reactants":
+                    self.model_reactants
+                    or self.request.get("original_smiles")
+                    or self.request.get("canonical_smiles"),
+
+                "resolved_reagents":
+                    self.resolved_reagents,
             }
         }
 

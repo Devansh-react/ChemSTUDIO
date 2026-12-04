@@ -26,9 +26,17 @@ class _FakePredictor:
         self.request = request
 
     def predict(self):
+        reactants = (
+            self.request.get("original_smiles")
+            or self.request.get("canonical_smiles")
+            or ""
+        )
+        # Return a chemically plausible product for the SN2 fixture so the
+        # stricter reaction validator is exercised with valid chemistry.
+        prediction = "CCC#N" if "Br" in reactants else "CC=O"
         return {
             "success": True,
-            "prediction": "CC=O",
+            "prediction": prediction,
             "confidence": 0.92,
             "mechanism": self.request.get("mechanism"),
             "prediction_metadata": {
@@ -50,6 +58,7 @@ class _FakePredictor:
 def fake_externals(monkeypatch: pytest.MonkeyPatch, test_database_url: str):
     monkeypatch.setattr(routes, "Database", lambda: Database(test_database_url))
     monkeypatch.setattr("agents.predictor.ReactionPredictor", _FakePredictor)
+    monkeypatch.setenv("ENABLE_LLM_PREDICTION_FALLBACK", "0")
     monkeypatch.setattr(
         "tools.verification.Context_verifier.call_llm",
         lambda prompt: _StubLLMResponse(),
@@ -227,6 +236,69 @@ def test_predict_end_to_end_with_persistence(
         ).one()
         assert prediction.prediction == "CC=O"
         assert float(prediction.confidence) == pytest.approx(0.92)
+
+
+class _WrongProductPredictor(_FakePredictor):
+    def predict(self):
+        result = super().predict()
+        result["prediction"] = "COc1ccc(O)cc1"
+        return result
+
+
+def test_rejected_product_is_not_reported_as_success(
+    api_client, registered_user, fake_externals, monkeypatch
+):
+    monkeypatch.setattr(
+        "agents.predictor.ReactionPredictor", _WrongProductPredictor
+    )
+
+    response = api_client.post(
+        "/predict",
+        headers=registered_user["headers"],
+        json={"reactants": "CCO", "mechanism": "Oxidation"},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["success"] is False
+    assert body["prediction"] == "COc1ccc(O)cc1"
+    assert body["verification"]["results"]["product_validation"] is False
+    assert any(
+        "carbon_count_exceeded" in warning for warning in body["warnings"]
+    )
+    assert any(
+        "Human review recommended: product_validation_failed" in warning
+        for warning in body["warnings"]
+    )
+
+
+def test_llm_fallback_replaces_rejected_remote_prediction(
+    api_client, registered_user, fake_externals, monkeypatch
+):
+    monkeypatch.setenv("ENABLE_LLM_PREDICTION_FALLBACK", "1")
+    monkeypatch.setattr(
+        "agents.predictor.ReactionPredictor", _WrongProductPredictor
+    )
+    monkeypatch.setattr(
+        "agents.predictor.call_llm",
+        lambda prompt: SimpleNamespace(content="CC=O"),
+    )
+
+    response = api_client.post(
+        "/predict",
+        headers=registered_user["headers"],
+        json={"reactants": "CCO", "mechanism": "Oxidation"},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["success"] is True
+    assert body["prediction"] == "CC=O"
+    assert body["verification"]["results"]["product_validation"] is True
+    assert any(
+        "used LLM fallback prediction" in warning
+        for warning in body["warnings"]
+    )
 
 
 def test_predict_with_retrieved_literature_context(

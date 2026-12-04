@@ -64,8 +64,11 @@ async def predict(
         "ingestion_results": result.get("ingestion_results", []),
         "retrieved_context": result.get("retrieved_context", []),
     }
+    validation_results = result.get("validation_results") or {}
+    product_valid = validation_results.get("product_validation", True)
+
     return PredictionResponse(
-        success=result["status"] == "completed",
+        success=result["status"] == "completed" and bool(product_valid),
         prediction=result.get("prediction"),
         mechanism=result.get("mechanism"),
         explanation=result.get("explanation_report"),

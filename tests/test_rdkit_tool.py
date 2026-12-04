@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from tools.chemistry.RDKit_tool import MAX_ATOMS, validate_smiles
+from tools.chemistry.RDKit_tool import (
+    MAX_ATOMS,
+    validate_reaction_product,
+    validate_smiles,
+)
 
 
 @pytest.mark.parametrize(
@@ -80,3 +84,68 @@ def test_fragment_info_is_reported_as_warning_not_error():
 
     assert result["is_valid"] is True
     assert any("FragmentValidation" in warning for warning in result["warning"])
+
+
+def test_plausible_oxidation_product_passes():
+    result = validate_reaction_product(
+        "CCO", "CC=O", {"reagent": "PCC"}, "Oxidation"
+    )
+
+    assert result["is_valid"] is True
+    assert result["carbon_allowance"] == 0
+
+
+def test_no_reaction_product_is_rejected():
+    result = validate_reaction_product("CCO", "CCO", {}, "Oxidation")
+
+    assert result["is_valid"] is False
+    assert any("no_reaction" in reason for reason in result["reasons"])
+
+
+def test_reagent_carbon_skeleton_cannot_inflate_product():
+    # PCC contributes five pyridine carbons to the model input; the product
+    # budget must still be based on the C2 substrate skeleton.
+    result = validate_reaction_product(
+        "CCO", "COc1ccc(O)cc1", {"reagent": "PCC"}, "Oxidation"
+    )
+
+    assert result["is_valid"] is False
+    assert any(
+        "carbon_count_exceeded" in reason for reason in result["reasons"]
+    )
+
+
+def test_substitution_with_nucleophile_passes():
+    result = validate_reaction_product(
+        "CCBr.[Na+].[C-]#N", "CCC#N", {}, "SN2"
+    )
+
+    assert result["is_valid"] is True
+
+
+def test_product_with_unavailable_element_is_rejected():
+    result = validate_reaction_product("CCO", "CC=N", {}, "Oxidation")
+
+    assert result["is_valid"] is False
+    assert any(
+        "atom_count_exceeded" in reason for reason in result["reasons"]
+    )
+
+
+def test_invalid_product_smiles_is_rejected():
+    result = validate_reaction_product("CCO", "not a smiles", {}, "Oxidation")
+
+    assert result["is_valid"] is False
+    assert result["reasons"] == ["invalid_product_smiles"]
+
+
+def test_mechanism_carbon_allowance_is_applied():
+    added_carbon = validate_reaction_product(
+        "CCO", "CCC=O", {}, "Oxidation"
+    )
+    allowed_for_substitution = validate_reaction_product(
+        "CCO", "CCC=O", {}, "SN2"
+    )
+
+    assert added_carbon["is_valid"] is False
+    assert allowed_for_substitution["is_valid"] is True

@@ -325,9 +325,13 @@ class SupervisorAgent:
             if not middleware_result.get("interrupt", False):
                 return state
 
-            state["warnings"] = state.get("warnings", []) + [
-                f"Human review recommended: {middleware_result.get('reason', 'verification policy')}."
-            ]
+            warning = (
+                "Human review recommended: "
+                f"{middleware_result.get('reason', 'verification policy')}."
+            )
+            warnings = state.get("warnings", [])
+            if warning not in warnings:
+                state["warnings"] = warnings + [warning]
             return state
 
         return state

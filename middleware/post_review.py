@@ -53,7 +53,6 @@ def require_post_prediction_review(
     if (
         not results.get("product_validation", True)
         and predictor_retry >= MAX_PREDICTOR_RETRIES
-        and verifier_retry >= MAX_VERIFIER_RETRIES
     ):
         return {
             "interrupt": True,

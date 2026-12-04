@@ -390,6 +390,8 @@ def render_predict_page():
     # Results
     if result.get("success"):
         st.success("✅ Prediction completed")
+    elif result.get("prediction"):
+        st.error("❌ Prediction rejected by chemical validation")
     else:
         st.error("❌ Workflow failed")
 
