@@ -52,16 +52,22 @@ def pdf_upload(state: ReactionState, user_id: str = None) -> dict:
             filename = os.path.basename(pdf_path)
             file_size = os.path.getsize(pdf_path)
 
-            # 1. Create document record in DB (status: pending)
+            # 1. Create (or reuse) the document record in DB.
+            # Re-uploading identical content must not create a duplicate
+            # document row, because stable chunk IDs are globally unique.
             if user_uuid:
-                doc = asyncio.run(db_service.create_document(
-                    user_id=user_uuid,
-                    filename=filename,
-                    object_key=pdf_path,
-                    file_size_bytes=file_size,
-                    checksum_sha256=checksum,
-                    mime_type="application/pdf"
+                doc = asyncio.run(db_service.get_document_by_checksum(
+                    user_uuid, checksum
                 ))
+                if doc is None:
+                    doc = asyncio.run(db_service.create_document(
+                        user_id=user_uuid,
+                        filename=filename,
+                        object_key=pdf_path,
+                        file_size_bytes=file_size,
+                        checksum_sha256=checksum,
+                        mime_type="application/pdf"
+                    ))
 
             # 2. Run existing ingestion (Chroma + BM25)
             result = ingest_pdf(pdf_path)
@@ -71,7 +77,8 @@ def pdf_upload(state: ReactionState, user_id: str = None) -> dict:
             for chunk in result.get("chunks", []):
                 chunks_data.append({
                     "chunk_id": chunk.metadata.get("chunk_id"),
-                    "page_number": chunk.metadata.get("page"),
+                    # Chunk metadata pages are 0-based; the DB expects 1-based.
+                    "page_number": int(chunk.metadata.get("page", 0)) + 1,
                     "chunk_index": chunk.metadata.get("chunk_index"),
                     "section_heading": chunk.metadata.get("section_heading"),
                     "char_start": chunk.metadata.get("char_start"),
@@ -97,8 +104,13 @@ def pdf_upload(state: ReactionState, user_id: str = None) -> dict:
             ingestion_results.append({
                 "path": pdf_path,
                 "success": True,
-                "document_id": str(doc.id) if doc else None,
-                **result,
+                "document_id": result.get("document_id"),
+                "db_document_id": str(doc.id) if doc else None,
+                "pdf_name": result.get("pdf_name"),
+                "total_pages": result.get("total_pages"),
+                "chunks_created": result.get("chunks_created"),
+                "chroma": result.get("chroma"),
+                "bm25": result.get("bm25"),
             })
 
         except Exception as error:
