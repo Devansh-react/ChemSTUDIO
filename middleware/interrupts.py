@@ -50,7 +50,6 @@ def require_human_review(state: State) -> InterruptDecision:
     if (
         not results.get("product_validation", True)
         and predictor_retry >= MAX_PREDICTOR_RETRIES
-        and verifier_retry >= MAX_VERIFIER_RETRIES
     ):
         return {
             "interrupt": True,

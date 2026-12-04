@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from copy import deepcopy
+import hashlib
 import json
 from typing import Any, Iterable
 
@@ -13,6 +14,7 @@ from tools.retrieval.bm25_tool import (
 from tools.retrieval.bm25_tool import sparse_search
 from tools.retrieval.chroma_tool import (
     add_document as add_to_chroma,
+    build_chunk_id,
 )
 from tools.retrieval.chroma_tool import (
     dense_search,
@@ -102,6 +104,11 @@ def ingest_pdf(pdf_path: str) -> dict[str, Any]:
         chunk.metadata["document_id"] = document_id
         chunk.metadata["document_checksum"] = document_checksum
         chunk.metadata["total_pages"] = total_pages
+        # Stable identity shared by Chroma, BM25, and the PostgreSQL chunk rows.
+        chunk.metadata["chunk_id"] = build_chunk_id(chunk)
+        chunk.metadata["content_hash"] = hashlib.sha256(
+            chunk.page_content.encode("utf-8")
+        ).hexdigest()
 
     chroma_result = add_to_chroma(chunks)
     bm25_result = add_to_bm25(chunks)

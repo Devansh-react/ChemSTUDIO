@@ -132,27 +132,55 @@ class DatabaseService:
             )
             return result.scalars().all()
 
-    async def create_document_chunks(self, doc_id: UUID, chunks: List[dict]) -> List[DocumentChunk]:
+    async def get_document_by_checksum(self, user_id: UUID, checksum_sha256: str) -> Optional[Document]:
+        """Return an existing live document with the same content checksum."""
         async with self.db.session() as session:
-            chunk_objects = [
-                DocumentChunk(
-                    document_id=doc_id,
-                    chunk_id=c["chunk_id"],
-                    page_number=c["page_number"],
-                    chunk_index=c["chunk_index"],
-                    section_heading=c.get("section_heading"),
-                    char_start=c.get("char_start"),
-                    char_end=c.get("char_end"),
-                    token_count=c.get("token_count"),
-                    content_hash=c.get("content_hash")
-                )
+            result = await session.execute(
+                select(Document)
+                .where(Document.user_id == user_id)
+                .where(Document.checksum_sha256 == checksum_sha256)
+                .where(Document.deleted_at.is_(None))
+                .order_by(Document.created_at.desc())
+                .limit(1)
+            )
+            return result.scalar_one_or_none()
+
+    async def create_document_chunks(self, doc_id: UUID, chunks: List[dict]) -> List[DocumentChunk]:
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+        async with self.db.session() as session:
+            values = [
+                {
+                    "document_id": doc_id,
+                    "chunk_id": c["chunk_id"],
+                    "page_number": c["page_number"],
+                    "chunk_index": c["chunk_index"],
+                    "section_heading": c.get("section_heading"),
+                    "char_start": c.get("char_start"),
+                    "char_end": c.get("char_end"),
+                    "token_count": c.get("token_count"),
+                    "content_hash": c.get("content_hash"),
+                }
                 for c in chunks
             ]
-            session.add_all(chunk_objects)
+
+            if not values:
+                return []
+
+            # Chunk IDs are stable across re-ingestion, so a repeat upload must
+            # not fail on the unique constraints.
+            await session.execute(
+                pg_insert(DocumentChunk)
+                .values(values)
+                .on_conflict_do_nothing()
+            )
             await session.commit()
-            for c in chunk_objects:
-                await session.refresh(c)
-            return chunk_objects
+
+            chunk_ids = [value["chunk_id"] for value in values]
+            result = await session.execute(
+                select(DocumentChunk).where(DocumentChunk.chunk_id.in_(chunk_ids))
+            )
+            return list(result.scalars().all())
 
     # ============ WORKFLOW RUNS ============
     async def create_workflow_run(self, user_id: UUID, task_type: str, smiles: str,

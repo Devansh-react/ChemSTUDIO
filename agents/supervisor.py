@@ -30,6 +30,9 @@ class SupervisorAgent:
         self.user_id = user_id
         self.workflow_run_id: Optional[UUID] = None
         self.step_counter = 0
+        # Predictions can rerun for predictor *or* retriever retries, so a
+        # dedicated counter is required to keep (run_id, attempt_no) unique.
+        self.prediction_attempt = 0
         
         # Build the supervisor workflow graph
         self.workflow = self._build_workflow()
@@ -255,10 +258,10 @@ class SupervisorAgent:
         prediction_text = state.get("prediction")
         if not prediction_text:
             return
-        
-        predictor_retry = state.get("retry_count", {}).get("predictor", 0)
-        attempt_no = max(1, predictor_retry + 1)
-        
+
+        self.prediction_attempt += 1
+        attempt_no = self.prediction_attempt
+
         await db.create_prediction(
             run_id=self.workflow_run_id,
             attempt_no=attempt_no,
@@ -322,9 +325,13 @@ class SupervisorAgent:
             if not middleware_result.get("interrupt", False):
                 return state
 
-            state["warnings"] = state.get("warnings", []) + [
-                f"Human review recommended: {middleware_result.get('reason', 'verification policy')}."
-            ]
+            warning = (
+                "Human review recommended: "
+                f"{middleware_result.get('reason', 'verification policy')}."
+            )
+            warnings = state.get("warnings", [])
+            if warning not in warnings:
+                state["warnings"] = warnings + [warning]
             return state
 
         return state

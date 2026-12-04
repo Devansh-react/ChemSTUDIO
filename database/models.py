@@ -107,7 +107,9 @@ class DocumentChunk(Base):
     document_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False
     )
-    chunk_id: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    # Stable chunk identity. The same source content can belong to documents
+    # owned by different users, so uniqueness is scoped per document below.
+    chunk_id: Mapped[str] = mapped_column(String(128), nullable=False)
     page_number: Mapped[int] = mapped_column(nullable=False)
     chunk_index: Mapped[int] = mapped_column(nullable=False)
     section_heading: Mapped[Optional[str]] = mapped_column(String(512))

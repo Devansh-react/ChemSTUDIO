@@ -6,7 +6,7 @@ Open two PowerShell terminals in D:\Chem_Procress_studio.
 1. Start the backend (Terminal 1)
 ---------------------------------
 .\.venv\Scripts\Activate.ps1
-python -m uvicorn api.main:app --reload --host 127.0.0.1 --port 8000
+python -m api
 
 2. Start the frontend (Terminal 2)
 ----------------------------------

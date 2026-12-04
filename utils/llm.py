@@ -65,12 +65,12 @@ def get_nemotron_model() -> ChatOpenAI:
 
 def get_llm_model() -> ChatOpenAI:
     """
-    Returns the primary model (Mistral) with Nemotron as fallback.
+    Returns the primary model (NVIDIA Nemotron) with Mistral as fallback.
     """
     try:
-        return get_mistral_model()
-    except ValueError:
         return get_nemotron_model()
+    except ValueError:
+        return get_mistral_model()
 
 
 def call_llm(prompt: str):
@@ -78,10 +78,10 @@ def call_llm(prompt: str):
     Utility function for direct LLM invocation with fallback on credit errors.
     """
     try:
-        llm = get_mistral_model()
+        llm = get_nemotron_model()
         return llm.invoke(prompt)
     except Exception as e:
         if _is_credit_error(e) or isinstance(e, ValueError):
-            llm = get_nemotron_model()
+            llm = get_mistral_model()
             return llm.invoke(prompt)
         raise
