@@ -24,7 +24,7 @@ CREATE TABLE documents (
 );
 CREATE TABLE document_chunks (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), document_id uuid NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-  chunk_id varchar(128) NOT NULL UNIQUE, page_number integer NOT NULL CHECK (page_number > 0), chunk_index integer NOT NULL CHECK (chunk_index >= 0),
+  chunk_id varchar(128) NOT NULL, page_number integer NOT NULL CHECK (page_number > 0), chunk_index integer NOT NULL CHECK (chunk_index >= 0),
   section_heading varchar(512), char_start integer CHECK (char_start >= 0), char_end integer CHECK (char_end >= char_start), token_count integer CHECK (token_count >= 0),
   content_hash char(64), chroma_indexed boolean NOT NULL DEFAULT false, bm25_indexed boolean NOT NULL DEFAULT false, created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (document_id, chunk_index)

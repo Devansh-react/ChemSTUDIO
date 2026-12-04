@@ -161,6 +161,46 @@ def test_reupload_reuses_document_and_chunks(ingestion_env, monkeypatch):
     assert chunk_count == 1
 
 
+def test_same_pdf_can_be_ingested_by_two_users(
+    ingestion_env, test_engine, monkeypatch
+):
+    second_user_id = _create_user(test_engine)
+    monkeypatch.setattr(
+        ingestion,
+        "ingest_pdf",
+        lambda path: _fake_ingest_result(
+            ingestion_env["checksum"], ingestion_env["chunk_id"]
+        ),
+    )
+    state = create_prediction_state(
+        "CCBr.[Na+].[C-]#N", {}, "SN2", [ingestion_env["pdf_path"]]
+    )
+
+    first = ingestion.pdf_upload(state, str(ingestion_env["user_id"]))
+    second = ingestion.pdf_upload(state, str(second_user_id))
+
+    assert first["pdf_ingested"] is True
+    assert second["pdf_ingested"] is True
+    assert second["ingestion_results"][0]["success"] is True
+
+    with ingestion_env["engine"].connect() as conn:
+        documents = conn.execute(
+            text(
+                "SELECT d.id, count(c.id) AS chunk_rows FROM documents d "
+                "LEFT JOIN document_chunks c ON c.document_id = d.id "
+                "WHERE d.user_id IN (:first_user, :second_user) "
+                "GROUP BY d.id"
+            ),
+            {
+                "first_user": ingestion_env["user_id"],
+                "second_user": second_user_id,
+            },
+        ).all()
+
+    assert len(documents) == 2
+    assert all(row.chunk_rows == 1 for row in documents)
+
+
 def test_ingestion_failure_is_reported_not_raised(ingestion_env, monkeypatch):
     def broken_ingest(path):
         raise ValueError("corrupt PDF")

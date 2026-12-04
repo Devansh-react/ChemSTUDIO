@@ -60,10 +60,15 @@ def pdf_upload(state: ReactionState, user_id: str = None) -> dict:
                     user_uuid, checksum
                 ))
                 if doc is None:
+                    # object_key is globally unique, so scope it to the owner;
+                    # different users may legitimately upload the same path.
+                    object_key = (
+                        f"{user_uuid}/{pdf_path}" if user_uuid else pdf_path
+                    )
                     doc = asyncio.run(db_service.create_document(
                         user_id=user_uuid,
                         filename=filename,
-                        object_key=pdf_path,
+                        object_key=object_key,
                         file_size_bytes=file_size,
                         checksum_sha256=checksum,
                         mime_type="application/pdf"
