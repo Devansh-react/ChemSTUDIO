@@ -1,3 +1,11 @@
+import asyncio
+import sys
+
+# psycopg's async driver is incompatible with Windows' default Proactor loop.
+# Set this before importing any route or database modules.
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
 from fastapi import FastAPI
 
 from api.routes import router
