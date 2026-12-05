@@ -206,7 +206,7 @@ class LocalBM25Index:
         candidates: list[dict[str, Any]] = []
 
         for record, score in zip(self.records, scores):
-            if score <= 0:
+            if score == 0:
                 continue
 
             if not _matches_metadata_filter(

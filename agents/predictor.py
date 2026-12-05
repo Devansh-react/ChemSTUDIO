@@ -77,6 +77,7 @@ def _predict_with_llm(
     model_reactants: str | None,
     remote_prediction: str | None,
     remote_reasons: list[str],
+    resolved_reagents: list[str] | None = None,
 ) -> dict | None:
     if os.getenv("ENABLE_LLM_PREDICTION_FALLBACK", "1") == "0":
         return None
@@ -120,7 +121,7 @@ def _predict_with_llm(
             "used_external_context": bool(state.get("retrieved_context")),
             "conditions_provided": bool(conditions),
             "model_reactants": model_reactants or canonical_smiles,
-            "resolved_reagents": [],
+            "resolved_reagents": resolved_reagents or [],
             "fallback": True,
             "remote_prediction": remote_prediction,
             "remote_rejection_reasons": remote_reasons,
@@ -186,6 +187,7 @@ def predict_reaction(state: State):
     remote_prediction = prediction_result.get("prediction")
     metadata = prediction_result.get("prediction_metadata") or {}
     model_reactants = metadata.get("model_reactants")
+    resolved_reagents = metadata.get("resolved_reagents") or []
 
     remote_validation = validate_reaction_product(
         canonical_smiles,
@@ -204,6 +206,7 @@ def predict_reaction(state: State):
             model_reactants,
             remote_prediction,
             remote_validation.get("reasons", []),
+            resolved_reagents,
         )
         if fallback:
             return {
