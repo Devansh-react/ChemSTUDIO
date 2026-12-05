@@ -40,7 +40,7 @@ pypdf
 rank-bm25
 
 # Database
-sqlalchemy
+sqlalchemy[asyncio]
 psycopg[binary]
 alembic
 redis
