@@ -47,7 +47,8 @@ def ensure_test_database(test_url: str) -> None:
         return
 
     admin_engine = create_engine(
-        db_url.set(database="postgres").render_as_string(hide_password=False)
+        db_url.set(database="postgres").render_as_string(hide_password=False),
+        isolation_level="AUTOCOMMIT",
     )
     try:
         with admin_engine.connect() as conn:
@@ -57,7 +58,6 @@ def ensure_test_database(test_url: str) -> None:
             ).scalar()
             if exists is None:
                 conn.execute(text(f'CREATE DATABASE "{database_name}"'))
-            conn.commit()
     finally:
         admin_engine.dispose()
 
