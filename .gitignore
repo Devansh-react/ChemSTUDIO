@@ -47,6 +47,7 @@ secrets/
 .spyproject
 
 # Testing & coverage
+test-results/
 .pytest_cache/
 .coverage
 .coverage.*

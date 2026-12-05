@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 # psycopg's async driver requires the Selector loop on Windows. This must run
@@ -15,6 +17,16 @@ if sys.platform == "win32":
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+TEST_ARTIFACTS = Path(
+    tempfile.mkdtemp(prefix="chemstudio-pytest-")
+)
+os.environ["CHROMA_PERSIST_DIRECTORY"] = str(
+    TEST_ARTIFACTS / "chroma"
+)
+os.environ["BM25_INDEX_PATH"] = str(
+    TEST_ARTIFACTS / "bm25_index.json"
+)
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -35,7 +47,8 @@ def ensure_test_database(test_url: str) -> None:
         return
 
     admin_engine = create_engine(
-        db_url.set(database="postgres").render_as_string(hide_password=False)
+        db_url.set(database="postgres").render_as_string(hide_password=False),
+        isolation_level="AUTOCOMMIT",
     )
     try:
         with admin_engine.connect() as conn:
@@ -45,9 +58,14 @@ def ensure_test_database(test_url: str) -> None:
             ).scalar()
             if exists is None:
                 conn.execute(text(f'CREATE DATABASE "{database_name}"'))
-            conn.commit()
     finally:
         admin_engine.dispose()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def cleanup_test_artifacts():
+    yield
+    shutil.rmtree(TEST_ARTIFACTS, ignore_errors=True)
 
 
 @pytest.fixture(scope="session")
