@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import re
 from datetime import datetime
@@ -10,8 +11,11 @@ from tools.chemistry.RDKit_tool import (
     validate_smiles,
 )
 from tools.prediction.Rxn_predict_tool import PredictionAPIError, ReactionPredictor
-from utils.llm import call_llm
+from utils.llm import LLMUnavailableError, call_llm
 from utils.schema import ReactionState as State
+
+
+logger = logging.getLogger(__name__)
 
 
 _CODE_BLOCK = re.compile(r"```(?:smiles)?\s*(.*?)```", re.IGNORECASE | re.DOTALL)
@@ -78,9 +82,14 @@ def _predict_with_llm(
     remote_prediction: str | None,
     remote_reasons: list[str],
     resolved_reagents: list[str] | None = None,
-) -> dict | None:
+) -> dict:
+    """Return a structured LLM fallback result.
+
+    Failure records are intentionally sanitized: they contain provider names
+    and exception types only, never response bodies or credentials.
+    """
     if os.getenv("ENABLE_LLM_PREDICTION_FALLBACK", "1") == "0":
-        return None
+        return {"status": "disabled"}
 
     prompt = (
         "You are an expert organic chemist. Predict the single major organic "
@@ -94,8 +103,13 @@ def _predict_with_llm(
 
     try:
         response = call_llm(prompt)
-    except Exception:
-        return None
+    except LLMUnavailableError as error:
+        return {"status": "unavailable", "failures": error.failures}
+    except Exception as error:
+        return {
+            "status": "error",
+            "error_type": type(error).__name__,
+        }
 
     text = getattr(response, "content", None) or str(response)
     product = _extract_product_smiles(
@@ -106,11 +120,12 @@ def _predict_with_llm(
         model_reactants,
     )
     if not product:
-        return None
+        return {"status": "invalid"}
 
     return {
+        "status": "predicted",
         "prediction": product,
-        "confidence": 0.65,
+        "confidence": None,
         "metadata": {
             "model": os.getenv(
                 "NEMOTRON_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"
@@ -152,7 +167,7 @@ def predict_reaction(state: State):
     if previous_metadata.get("fallback") and state.get("prediction"):
         return {
             "prediction": state.get("prediction"),
-            "confidence": state.get("confidence") or 0.0,
+            "confidence": state.get("confidence"),
             "mechanism": mechanism,
             "prediction_metadata": previous_metadata,
             "status": "predicted",
@@ -173,13 +188,19 @@ def predict_reaction(state: State):
         finally:
             predictor.close()
     except (PredictionAPIError, ValueError) as error:
+        failure = {
+            "stage": "remote_model",
+            "error_type": type(error).__name__,
+        }
+        logger.warning("Prediction model unavailable: %s", failure)
         return {
             "prediction": None,
-            "confidence": 0.0,
+            "confidence": None,
             "mechanism": mechanism,
             "prediction_metadata": None,
+            "prediction_failure": failure,
             "warnings": state.get("warnings", []) + [
-                f"Prediction service unavailable: {error}"
+                "Prediction service unavailable."
             ],
             "status": "failed",
         }
@@ -208,7 +229,7 @@ def predict_reaction(state: State):
             remote_validation.get("reasons", []),
             resolved_reagents,
         )
-        if fallback:
+        if fallback.get("status") == "predicted":
             return {
                 "prediction": fallback["prediction"],
                 "confidence": fallback["confidence"],
@@ -222,11 +243,22 @@ def predict_reaction(state: State):
                 "status": "predicted",
             }
 
+        fallback_failure = {
+            "stage": "llm_fallback",
+            "status": fallback.get("status"),
+        }
+        if fallback.get("failures"):
+            fallback_failure["providers"] = fallback["failures"]
+        if fallback.get("error_type"):
+            fallback_failure["error_type"] = fallback["error_type"]
+        logger.warning("LLM fallback unavailable: %s", fallback_failure)
+
         return {
             "prediction": remote_prediction,
-            "confidence": prediction_result.get("confidence") or 0.0,
+            "confidence": prediction_result.get("confidence"),
             "mechanism": prediction_result.get("mechanism"),
             "prediction_metadata": metadata,
+            "prediction_failure": fallback_failure,
             "warnings": state.get("warnings", []) + [
                 "Remote model output failed validation: "
                 + "; ".join(remote_validation.get("reasons", []))
@@ -236,7 +268,7 @@ def predict_reaction(state: State):
 
     return {
         "prediction": remote_prediction,
-        "confidence": prediction_result.get("confidence") or 0.0,
+        "confidence": prediction_result.get("confidence"),
         "mechanism": prediction_result.get("mechanism"),
         "prediction_metadata": metadata,
         "status": "predicted",

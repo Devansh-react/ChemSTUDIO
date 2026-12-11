@@ -8,6 +8,7 @@ class PredictionResponse(BaseModel):
 
     success: bool
     prediction: Optional[str]
+    confidence: Optional[float] = None
     mechanism: Optional[str]
     explanation: Optional[str]
     verification: Optional[Dict]

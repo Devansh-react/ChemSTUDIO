@@ -6,8 +6,10 @@ fast and deterministic; PostgreSQL persistence is exercised for real.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -17,12 +19,14 @@ from sqlalchemy import insert, text
 
 from graph.state import create_prediction_state
 from services import pdf_inestion_services as ingestion
+from services.indexing_config import build_deterministic_chunk_id, chunk_content_hash
 from database.database import Database
 from database.models import User
 from database.service import DatabaseService
 
 
 PDF_FIXTURE = Path(__file__).parents[1] / "test_literature.pdf"
+FAKE_CHUNK_TEXT = "SN2 reactions are favored by polar aprotic solvents such as DMF."
 
 
 def _create_user(test_engine) -> UUID:
@@ -38,6 +42,7 @@ def _create_user(test_engine) -> UUID:
 
 def _fake_ingest_result(checksum: str, chunk_id: str) -> dict:
     chunk = SimpleNamespace(
+        page_content=FAKE_CHUNK_TEXT,
         metadata={
             "chunk_id": chunk_id,
             "page": 0,
@@ -47,7 +52,7 @@ def _fake_ingest_result(checksum: str, chunk_id: str) -> dict:
             "char_end": None,
             "chunk_char_count": 246,
             "content_hash": "a" * 64,
-        }
+        },
     )
     return {
         "document_id": checksum,
@@ -105,43 +110,65 @@ def test_pdf_upload_persists_document_and_chunks(ingestion_env, monkeypatch):
     with ingestion_env["engine"].connect() as conn:
         document = conn.execute(
             text(
-                "SELECT id, ingestion_status, chunk_count FROM documents "
-                "WHERE user_id = :user_id"
+                "SELECT id, ingestion_status, chunk_count, indexing_version "
+                "FROM documents WHERE user_id = :user_id"
             ),
             {"user_id": ingestion_env["user_id"]},
         ).one()
         assert document.ingestion_status == "completed"
         assert document.chunk_count == 1
+        assert document.indexing_version == "v1"
 
         chunk = conn.execute(
             text(
-                "SELECT chunk_id, page_number, content_hash FROM document_chunks "
-                "WHERE document_id = :document_id"
+                "SELECT chunk_id, page_number, content_hash, user_id, indexing_version "
+                "FROM document_chunks WHERE document_id = :document_id"
             ),
             {"document_id": document.id},
         ).one()
-        assert chunk.chunk_id == ingestion_env["chunk_id"]
+        expected_chunk_id = build_deterministic_chunk_id(
+            user_id=str(ingestion_env["user_id"]),
+            document_id=str(document.id),
+            indexing_version="v1",
+            chunk_index=0,
+            content_hash=chunk_content_hash(FAKE_CHUNK_TEXT),
+        )
+        assert chunk.chunk_id == expected_chunk_id
+        assert chunk.chunk_id != ingestion_env["chunk_id"]
+        assert chunk.user_id == ingestion_env["user_id"]
+        assert chunk.indexing_version == "v1"
         assert chunk.page_number == 1
-        assert chunk.content_hash == "a" * 64
+        assert chunk.content_hash == chunk_content_hash(FAKE_CHUNK_TEXT)
 
 
-def test_reupload_reuses_document_and_chunks(ingestion_env, monkeypatch):
-    monkeypatch.setattr(
-        ingestion,
-        "ingest_pdf",
-        lambda path: _fake_ingest_result(
+def test_reupload_reuses_document_and_chunks(ingestion_env, monkeypatch, tmp_path):
+    ingest_calls = {"count": 0}
+
+    def fake_ingest(path):
+        ingest_calls["count"] += 1
+        return _fake_ingest_result(
             ingestion_env["checksum"], ingestion_env["chunk_id"]
-        ),
-    )
+        )
+
+    monkeypatch.setattr(ingestion, "ingest_pdf", fake_ingest)
     state = create_prediction_state(
         "CCBr.[Na+].[C-]#N", {}, "SN2", [ingestion_env["pdf_path"]]
     )
 
+    second_path = tmp_path / f"reupload_{uuid4().hex[:8]}.pdf"
+    shutil.copyfile(PDF_FIXTURE, second_path)
+    second_state = create_prediction_state(
+        "CCBr.[Na+].[C-]#N", {}, "SN2", [str(second_path)]
+    )
+
     first = ingestion.pdf_upload(state, str(ingestion_env["user_id"]))
-    second = ingestion.pdf_upload(state, str(ingestion_env["user_id"]))
+    second = ingestion.pdf_upload(second_state, str(ingestion_env["user_id"]))
 
     assert first["pdf_ingested"] is True
     assert second["pdf_ingested"] is True
+    assert ingest_calls["count"] == 1
+    assert second["ingestion_results"][0]["reused"] is True
+    assert second["ingestion_results"][0]["chunks_created"] == 1
 
     with ingestion_env["engine"].connect() as conn:
         document_count = conn.execute(
@@ -216,3 +243,85 @@ def test_ingestion_failure_is_reported_not_raised(ingestion_env, monkeypatch):
     assert result["document_ids"] == []
     assert result["ingestion_results"][0]["success"] is False
     assert any("Could not ingest" in warning for warning in result["warnings"])
+
+
+def test_document_lookup_prefers_completed_duplicate(ingestion_env):
+    """Legacy duplicates must resolve to the usable completed row."""
+    engine = ingestion_env["engine"]
+    user_id = ingestion_env["user_id"]
+    checksum = "b" * 64
+    now = datetime.now(timezone.utc)
+
+    with engine.begin() as conn:
+        conn.execute(text("DROP INDEX IF EXISTS uq_documents_user_checksum_active"))
+
+    try:
+        with engine.begin() as conn:
+            completed_id = conn.execute(
+                text(
+                    "INSERT INTO documents ("
+                    "id, user_id, filename, object_key, file_size_bytes, "
+                    "checksum_sha256, ingestion_status, indexing_status, "
+                    "deletion_status, chunk_count, "
+                    "bm25_indexed, metadata, created_at, updated_at"
+                    ") VALUES ("
+                    ":id, :user_id, 'old.pdf', :completed_key, 1, :checksum, "
+                    "'completed', 'indexed', 'active', 1, false, "
+                    "'{}'::jsonb, :created_at, :created_at"
+                    ") RETURNING id"
+                ),
+                {
+                    "id": uuid4(),
+                    "user_id": user_id,
+                    "completed_key": f"{user_id}/old.pdf",
+                    "checksum": checksum,
+                    "created_at": now - timedelta(days=1),
+                },
+            ).scalar_one()
+            conn.execute(
+                text(
+                    "INSERT INTO documents ("
+                    "id, user_id, filename, object_key, file_size_bytes, "
+                    "checksum_sha256, ingestion_status, indexing_status, "
+                    "deletion_status, chunk_count, "
+                    "bm25_indexed, metadata, created_at, updated_at"
+                    ") VALUES ("
+                    ":id, :user_id, 'new.pdf', :failed_key, 1, :checksum, "
+                    "'failed', 'failed', 'active', 0, false, "
+                    "'{}'::jsonb, :created_at, :created_at"
+                    ")"
+                ),
+                {
+                    "id": uuid4(),
+                    "user_id": user_id,
+                    "failed_key": f"{user_id}/new.pdf",
+                    "checksum": checksum,
+                    "created_at": now,
+                },
+            )
+
+        service = DatabaseService(ingestion_env["db"])
+        document = asyncio.run(
+            service.get_document_by_checksum(user_id, checksum)
+        )
+
+        assert document is not None
+        assert document.id == completed_id
+        assert document.ingestion_status == "completed"
+    finally:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "DELETE FROM documents "
+                    "WHERE user_id = :user_id AND checksum_sha256 = :checksum"
+                ),
+                {"user_id": user_id, "checksum": checksum},
+            )
+            conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS "
+                    "uq_documents_user_checksum_active "
+                    "ON documents (user_id, checksum_sha256) "
+                    "WHERE deleted_at IS NULL"
+                )
+            )

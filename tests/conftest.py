@@ -27,20 +27,36 @@ os.environ["CHROMA_PERSIST_DIRECTORY"] = str(
 os.environ["BM25_INDEX_PATH"] = str(
     TEST_ARTIFACTS / "bm25_index.json"
 )
+# Tests use deterministic hashing embeddings instead of downloading a model.
+os.environ["EMBEDDING_PROVIDER"] = "deterministic"
+os.environ["CHEMSTUDIO_UPLOAD_DIRECTORY"] = str(
+    TEST_ARTIFACTS / "uploads"
+)
+# The legacy server-path input remains covered by regression tests; production
+# leaves this disabled and uses /documents/upload + document_ids.
+os.environ["ALLOW_LEGACY_PDF_CONTEXT"] = "true"
+os.environ["PDF_CONTEXT_ALLOWED_ROOTS"] = str(PROJECT_ROOT)
+# Tests that exercise cleanup schedule and assert job state; let them drive the
+# worker explicitly instead of racing a background poll loop.
+os.environ["CLEANUP_WORKER_ENABLED"] = "false"
 
 import pytest
-from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
 
 
 TEST_DATABASE_URL = os.getenv(
     "TEST_DATABASE_URL",
     "postgresql+psycopg://chemstudio:chemstudio_dev@localhost:5432/chem_process_studio_test",
 )
+# Never let a test process read or write the development database through the
+# default settings URL. Individual fixtures may still construct explicit URLs.
+os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 
 
 def ensure_test_database(test_url: str) -> None:
     """Create the test database when it does not exist yet."""
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+
     db_url = make_url(test_url)
     database_name = db_url.database
     if not database_name:
@@ -71,11 +87,32 @@ def cleanup_test_artifacts():
 @pytest.fixture(scope="session")
 def test_engine():
     """Synchronous engine used to set up and assert against the test database."""
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+
     from database.models import Base
+    from database.schema_migrations import (
+        finalize_document_architecture_v2,
+        prepare_document_architecture_v2,
+    )
 
     ensure_test_database(TEST_DATABASE_URL)
+    database_name = make_url(TEST_DATABASE_URL).database or ""
+    if not database_name.endswith("_test"):
+        raise RuntimeError(
+            "Refusing to reset a test database whose name does not end in _test."
+        )
+
     engine = create_engine(TEST_DATABASE_URL)
-    Base.metadata.create_all(engine)
+    # A previous schema (Chroma-era or an interrupted run) must not leak into
+    # this suite. Rebuild the public schema from the ORM metadata.
+    with engine.begin() as connection:
+        connection.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
+        connection.execute(text("CREATE SCHEMA public"))
+        connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        prepare_document_architecture_v2(connection)
+        Base.metadata.create_all(connection)
+        finalize_document_architecture_v2(connection)
     yield engine
     engine.dispose()
 

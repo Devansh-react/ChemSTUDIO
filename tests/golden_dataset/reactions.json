@@ -1,0 +1,805 @@
+[
+  {
+    "reaction_id": "RXN_001",
+    "reactants": [
+      "theophylline (1,3-dimethyl-1H-purine-2,6(3H,7H)-dione)",
+      "N-(2-chloroethyl)benzamide"
+    ],
+    "reactant_smiles": [
+      "CN1C2=C(C(=O)N(C1=O)C)NC=N2",
+      "O=C(NCCCl)c1ccccc1"
+    ],
+    "product": "N-[2-(1,3-dimethyl-2,6-dioxo-2,3-dihydro-1H-purin-7(6H)-yl)ethyl]benzamide",
+    "product_smiles": "CN1C2=C(C(=O)N(C1=O)C)N(CCNC(=O)c3ccccc3)C=N2",
+    "canonical_reactant_smiles": [
+      "Cn1c(=O)c2[nH]cnc2n(C)c1=O",
+      "O=C(NCCCl)c1ccccc1"
+    ],
+    "canonical_product_smiles": "Cn1c(=O)c2c(ncn2CCNC(=O)c2ccccc2)n(C)c1=O",
+    "reagents": [
+      "K2CO3",
+      "KI"
+    ],
+    "catalysts": [
+      "KI"
+    ],
+    "solvents": [
+      "DMF"
+    ],
+    "conditions": {
+      "base": "K2CO3",
+      "temperature": "80-100 °C",
+      "time": "8 h",
+      "preactivation": "100 °C for 2 h",
+      "workup": "water, glacial acetic acid, dichloromethane",
+      "yield": "46%"
+    },
+    "reaction_type": "N7-alkylation (SN2)",
+    "mechanism": "SN2 nucleophilic substitution at the chloroethyl carbon; theophylline N7 attacks the alkyl chloride.",
+    "experimental_procedure": "Theophylline 1 (0.50 g, 2.77 mmol) and K2CO3 (6.93 mmol) in DMF (7 mL) were stirred at 100 °C for 2 h. Intermediate 2 (1.02 g, 5.55 mmol) in DMF (3 mL) and KI (0.23 g, 1.38 mmol) were added; the mixture was stirred at 80-100 °C for 8 h. Water (30 mL) was added, the mixture was neutralized with glacial acetic acid and filtered, and the filtrate was extracted with dichloromethane. The organic layer was washed with water and brine, dried over anhydrous sodium sulphate, and concentrated; pale yellow oil, 0.42 g, 46%.",
+    "source_page": 4,
+    "source_reference": "Scheme 1 (PDF p. 4; printed p. 902); experimental procedure PDF p. 15 (printed p. 913)",
+    "source_passage": "Synthesis of compounds 3,5, and 6; reagents and conditions: (a) K 2CO 3, KI, DMF, 80 –100 °C, 8 h",
+    "source_passage_pages": [
+      4,
+      15
+    ],
+    "source_passages": [
+      "Synthesis of compounds 3,5, and 6; reagents and conditions: (a) K 2CO 3, KI, DMF, 80 –100 °C, 8 h",
+      "A mixture of theophylline 1(0.50 g, 2.77 mmol) and potassium carbonate (6.93 mmol) in DMF (7 ml) was stirred at 100 °C for 2 h."
+    ],
+    "validation_status": "validated",
+    "requires_manual_verification": false,
+    "product_formula": "C16H17N5O3",
+    "product_molecular_weight": 327.34,
+    "paper_formula": "C16H17N5O3",
+    "formula_matches_paper": true,
+    "notes": ""
+  },
+  {
+    "reaction_id": "RXN_002",
+    "reactants": [
+      "theophylline (1,3-dimethyl-1H-purine-2,6(3H,7H)-dione)",
+      "3-chloro-N-[4-(N-(pyrimidin-2-yl)sulfamoyl)phenyl]propanamide"
+    ],
+    "reactant_smiles": [
+      "CN1C2=C(C(=O)N(C1=O)C)NC=N2",
+      "O=C(CCCl)Nc1ccc(S(=O)(=O)Nc2ncccn2)cc1"
+    ],
+    "product": "3-(1,3-dimethyl-2,6-dioxo-2,3,6,7-tetrahydro-1H-purin-7-yl)-N-{4-[(pyrimidin-2-yl)sulfamoyl]phenyl}propanamide",
+    "product_smiles": "CN1C2=C(C(=O)N(C1=O)C)N(CCC(=O)Nc3ccc(S(=O)(=O)Nc4ncccn4)cc3)C=N2",
+    "canonical_reactant_smiles": [
+      "Cn1c(=O)c2[nH]cnc2n(C)c1=O",
+      "O=C(CCCl)Nc1ccc(S(=O)(=O)Nc2ncccn2)cc1"
+    ],
+    "canonical_product_smiles": "Cn1c(=O)c2c(ncn2CCC(=O)Nc2ccc(S(=O)(=O)Nc3ncccn3)cc2)n(C)c1=O",
+    "reagents": [
+      "NaH",
+      "KI"
+    ],
+    "catalysts": [
+      "KI"
+    ],
+    "solvents": [
+      "DMF"
+    ],
+    "conditions": {
+      "base": "NaH",
+      "temperature": "80-100 °C",
+      "time": "12 h",
+      "preactivation": "100 °C for 2 h",
+      "workup": "ice water, 35% HCl, recrystallization from ethanol/DMF (95:5)",
+      "yield": "48%",
+      "melting_point": "161-163 °C"
+    },
+    "reaction_type": "N7-alkylation (SN2)",
+    "mechanism": "SN2 nucleophilic substitution at the chloroethyl carbon; theophylline N7 attacks the alkyl chloride.",
+    "experimental_procedure": "Theophylline 1 (0.5 g, 2.77 mmol) and NaH (0.22 g, 9.16 mmol) in DMF (7 mL) were stirred at 100 °C for 2 h. Intermediate 4 (1.89 g, 5.55 mmol) in DMF (3 mL) and KI (0.23 g, 1.38 mmol) were added; the mixture was stirred at 80-100 °C for 12 h. The mixture was cooled, poured onto ice water (40 mL), neutralized with 35% HCl, filtered, washed with water, dried, and recrystallized from ethanol/DMF (95:5); brown solid, 0.65 g, 48%, mp 161-163 °C.",
+    "source_page": 4,
+    "source_reference": "Scheme 1 (PDF p. 4; printed p. 902); experimental procedure PDF p. 15 (printed p. 913)",
+    "source_passage": "Scheme 1 Synthesis of compounds 3,5, and 6; reagents and conditions: (a) K 2CO 3, KI, DMF, 80 –100 °C, 8 h, (b) NaH, KI, DMF, 80 –100 °C, 12 h, and (c) Br 2, NaOAc, HOAc, r.t., 25 h.",
+    "source_passage_pages": [
+      4,
+      15
+    ],
+    "source_passages": [
+      "Scheme 1 Synthesis of compounds 3,5, and 6; reagents and conditions: (a) K 2CO 3, KI, DMF, 80 –100 °C, 8 h, (b) NaH, KI, DMF, 80 –100 °C, 12 h, and (c) Br 2, NaOAc, HOAc, r.t., 25 h.",
+      "A mixture of theophylline 1(0.5 g, 2.77 mmol) and sodium hydride (0.22 g, 9.16 mmol) in DMF(7 ml) was stirred at 100 °C for 2 h."
+    ],
+    "validation_status": "validated",
+    "requires_manual_verification": false,
+    "product_formula": "C20H20N8O5S",
+    "product_molecular_weight": 484.5,
+    "paper_formula": "C20H20N8O5S",
+    "formula_matches_paper": true,
+    "notes": ""
+  },
+  {
+    "reaction_id": "RXN_003",
+    "reactants": [
+      "theophylline (1,3-dimethyl-1H-purine-2,6(3H,7H)-dione)"
+    ],
+    "reactant_smiles": [
+      "CN1C2=C(C(=O)N(C1=O)C)NC=N2"
+    ],
+    "product": "8-bromotheophylline (8-bromo-1,3-dimethyl-1H-purine-2,6(3H,7H)-dione)",
+    "product_smiles": "CN1C2=C(C(=O)N(C1=O)C)NC(Br)=N2",
+    "canonical_reactant_smiles": [
+      "Cn1c(=O)c2[nH]cnc2n(C)c1=O"
+    ],
+    "canonical_product_smiles": "Cn1c(=O)c2[nH]c(Br)nc2n(C)c1=O",
+    "reagents": [
+      "Br2",
+      "NaOAc"
+    ],
+    "catalysts": [],
+    "solvents": [
+      "HOAc"
+    ],
+    "conditions": {
+      "temperature": "room temperature",
+      "time": "25 h",
+      "workup": "not reproduced in this paper (cites ref. 54)"
+    },
+    "reaction_type": "C8 bromination (electrophilic aromatic substitution)",
+    "mechanism": "Electrophilic aromatic bromination at C-8 of theophylline.",
+    "experimental_procedure": "Scheme 1 gives Br2, NaOAc, HOAc, room temperature, 25 h. The paper cites ref. 54 for the procedure and does not reproduce it in the Experimental section.",
+    "source_page": 4,
+    "source_reference": "Scheme 1 (PDF p. 4; printed p. 902); chemistry text PDF p. 6 (printed p. 904)",
+    "source_passage": "and (c) Br 2, NaOAc, HOAc, r.t., 25 h.",
+    "source_passage_pages": [
+      4,
+      6
+    ],
+    "source_passages": [
+      "and (c) Br 2, NaOAc, HOAc, r.t., 25 h.",
+      "obtained from 1by bromination of C-8"
+    ],
+    "validation_status": "validated",
+    "requires_manual_verification": false,
+    "product_formula": "C7H7BrN4O2",
+    "product_molecular_weight": 259.06,
+    "paper_formula": null,
+    "formula_matches_paper": null,
+    "notes": "Structure is drawn in Scheme 1; the experimental procedure is not reproduced in this paper."
+  },
+  {
+    "reaction_id": "RXN_004",
+    "reactants": [
+      "theobromine (3,7-dimethyl-1H-purine-2,6(3H,7H)-dione)",
+      "2-chloro-N-[4-(N-(pyrimidin-2-yl)sulfamoyl)phenyl]acetamide"
+    ],
+    "reactant_smiles": [
+      "CN1C=NC2=C1C(=O)NC(=O)N2C",
+      "O=C(CCl)Nc1ccc(S(=O)(=O)Nc2ncccn2)cc1"
+    ],
+    "product": "2-(3,7-dimethyl-2,6-dioxo-2,3,6,7-tetrahydro-1H-purin-1-yl)-N-[4-(N-(pyrimidin-2-yl)sulfamoyl)phenyl]acetamide",
+    "product_smiles": "CN1C=NC2=C1C(=O)N(CC(=O)Nc3ccc(S(=O)(=O)Nc4ncccn4)cc3)C(=O)N2C",
+    "canonical_reactant_smiles": [
+      "Cn1cnc2c1c(=O)[nH]c(=O)n2C",
+      "O=C(CCl)Nc1ccc(S(=O)(=O)Nc2ncccn2)cc1"
+    ],
+    "canonical_product_smiles": "Cn1cnc2c1c(=O)n(CC(=O)Nc1ccc(S(=O)(=O)Nc3ncccn3)cc1)c(=O)n2C",
+    "reagents": [
+      "K2CO3",
+      "KI"
+    ],
+    "catalysts": [
+      "KI"
+    ],
+    "solvents": [
+      "DMF"
+    ],
+    "conditions": {
+      "base": "K2CO3 (Scheme 2); the experimental general procedure uses NaH for 9a and 9b",
+      "temperature": "80-100 °C",
+      "time": "16-18 h",
+      "workup": "ice water, 35% HCl, recrystallization from ethanol/DMF",
+      "yield": "74%",
+      "melting_point": "232-234 °C"
+    },
+    "reaction_type": "N1-alkylation (SN2)",
+    "mechanism": "SN2 nucleophilic substitution at the chloromethyl carbon; theobromine N1 attacks the alkyl chloride.",
+    "experimental_procedure": "General procedure: theobromine 7 (0.50 g, 2.77 mmol) and NaH (0.22 g, 9.16 mmol) in DMF (7 mL) were stirred at 100 °C for 2 h. Intermediate 8 (1.81 g, 5.55 mmol) in DMF (3 mL) and KI (0.23 g, 1.38 mmol) were added; the mixture was stirred at 80-100 °C for 16-18 h. Workup with ice water and 35% HCl, filtration, washing, drying, and recrystallization from ethanol/DMF gave a yellow solid, 0.67 g, 74%, mp 232-234 °C.",
+    "source_page": 5,
+    "source_reference": "Scheme 2 (PDF p. 5; printed p. 903); experimental procedure PDF p. 15 (printed p. 913)",
+    "source_passage": "Scheme 2 Synthesis of compounds 9a,b; reagents and conditions: (a) K 2CO 3(9a,n= 1) or NaH ( 9b,n= 2), KI, DMF, 80 –100 °C, 16–18 h.",
+    "source_passage_pages": [
+      5,
+      15
+    ],
+    "source_passages": [
+      "Scheme 2 Synthesis of compounds 9a,b; reagents and conditions: (a) K 2CO 3(9a,n= 1) or NaH ( 9b,n= 2), KI, DMF, 80 –100 °C, 16–18 h.",
+      "The synthesis was performed utilizing intermediate compound 8(1.81 g) to give a yellow solid, yield 0.67 g, 74%"
+    ],
+    "validation_status": "validated",
+    "requires_manual_verification": false,
+    "product_formula": "C19H18N8O5S",
+    "product_molecular_weight": 470.47,
+    "paper_formula": "C19H18N8O5S",
+    "formula_matches_paper": true,
+    "notes": "The scheme specifies K2CO3 for 9a, while the experimental general procedure uses NaH for both 9a and 9b. Both are recorded."
+  },
+  {
+    "reaction_id": "RXN_005",
+    "reactants": [
+      "theobromine (3,7-dimethyl-1H-purine-2,6(3H,7H)-dione)",
+      "3-chloro-N-[4-(N-(pyrimidin-2-yl)sulfamoyl)phenyl]propanamide"
+    ],
+    "reactant_smiles": [
+      "CN1C=NC2=C1C(=O)NC(=O)N2C",
+      "O=C(CCCl)Nc1ccc(S(=O)(=O)Nc2ncccn2)cc1"
+    ],
+    "product": "3-(3,7-dimethyl-2,6-dioxo-2,3,6,7-tetrahydro-1H-purin-1-yl)-N-(4-(N-(pyrimidin-2-yl)sulfamoyl)phenyl)propanamide",
+    "product_smiles": "CN1C=NC2=C1C(=O)N(CCC(=O)Nc3ccc(S(=O)(=O)Nc4ncccn4)cc3)C(=O)N2C",
+    "canonical_reactant_smiles": [
+      "Cn1cnc2c1c(=O)[nH]c(=O)n2C",
+      "O=C(CCCl)Nc1ccc(S(=O)(=O)Nc2ncccn2)cc1"
+    ],
+    "canonical_product_smiles": "Cn1cnc2c1c(=O)n(CCC(=O)Nc1ccc(S(=O)(=O)Nc3ncccn3)cc1)c(=O)n2C",
+    "reagents": [
+      "NaH",
+      "KI"
+    ],
+    "catalysts": [
+      "KI"
+    ],
+    "solvents": [
+      "DMF"
+    ],
+    "conditions": {
+      "base": "NaH",
+      "temperature": "80-100 °C",
+      "time": "16-18 h",
+      "workup": "ice water, 35% HCl, recrystallization from ethanol/DMF",
+      "yield": "27%",
+      "melting_point": "164-166 °C"
+    },
+    "reaction_type": "N1-alkylation (SN2)",
+    "mechanism": "SN2 nucleophilic substitution at the chloroethyl carbon; theobromine N1 attacks the alkyl chloride.",
+    "experimental_procedure": "General procedure as for 9a, using theobromine 7 (0.50 g, 2.77 mmol), NaH (0.22 g, 9.16 mmol), intermediate 4 (1.89 g, 5.55 mmol), and KI (0.23 g, 1.38 mmol) in DMF; 80-100 °C for 16-18 h. Recrystallization from ethanol/DMF gave a brown solid, 0.37 g, 27%, mp 164-166 °C.",
+    "source_page": 5,
+    "source_reference": "Scheme 2 (PDF p. 5; printed p. 903); experimental procedure PDF p. 15 (printed p. 913)",
+    "source_passage": "Scheme 2 Synthesis of compounds 9a,b; reagents and conditions: (a) K 2CO 3(9a,n= 1) or NaH ( 9b,n= 2), KI, DMF, 80 –100 °C, 16–18 h.",
+    "source_passage_pages": [
+      5,
+      15
+    ],
+    "source_passages": [
+      "Scheme 2 Synthesis of compounds 9a,b; reagents and conditions: (a) K 2CO 3(9a,n= 1) or NaH ( 9b,n= 2), KI, DMF, 80 –100 °C, 16–18 h.",
+      "The synthesis was performed utilizing intermediate compound 4(1.89 g) to give a brown solid, yield 0.37 g, 27%"
+    ],
+    "validation_status": "validated",
+    "requires_manual_verification": false,
+    "product_formula": "C20H20N8O5S",
+    "product_molecular_weight": 484.5,
+    "paper_formula": "C20H20N8O5S",
+    "formula_matches_paper": true,
+    "notes": ""
+  },
+  {
+    "reaction_id": "RXN_006",
+    "reactants": [
+      "8-bromotheophylline (8-bromo-1,3-dimethyl-1H-purine-2,6(3H,7H)-dione)",
+      "2-chloro-N-phenylacetamide"
+    ],
+    "reactant_smiles": [
+      "CN1C2=C(C(=O)N(C1=O)C)NC(Br)=N2",
+      "O=C(CCl)Nc1ccccc1"
+    ],
+    "product": "2-(8-bromo-1,3-dimethyl-2,6-dioxo-2,3-dihydro-1H-purin-7(6H)-yl)-N-phenylacetamide",
+    "product_smiles": "CN1C2=C(C(=O)N(C1=O)C)N(CC(=O)Nc3ccccc3)C(Br)=N2",
+    "canonical_reactant_smiles": [
+      "Cn1c(=O)c2[nH]c(Br)nc2n(C)c1=O",
+      "O=C(CCl)Nc1ccccc1"
+    ],
+    "canonical_product_smiles": "Cn1c(=O)c2c(nc(Br)n2CC(=O)Nc2ccccc2)n(C)c1=O",
+    "reagents": [
+      "K2CO3"
+    ],
+    "catalysts": [],
+    "solvents": [
+      "DMF"
+    ],
+    "conditions": {
+      "base": "K2CO3",
+      "temperature": "room temperature",
+      "time": "74 h"
+    },
+    "reaction_type": "N7-alkylation (SN2)",
+    "mechanism": "SN2 nucleophilic substitution at the chloromethyl carbon; 8-bromotheophylline N7 attacks the alkyl chloride.",
+    "experimental_procedure": "Scheme 3 gives K2CO3, DMF, room temperature, 74 h. The experimental section cites ref. 53 for 11a,b and does not reproduce the procedure.",
+    "source_page": 5,
+    "source_reference": "Scheme 3 (PDF p. 5; printed p. 903); chemistry text PDF p. 6 (printed p. 904)",
+    "source_passage": "Synthesis of compounds 12a,b,14,15a,b, and 19; reagents and conditions: (a) K 2CO 3, DMF, r.t., 74 h",
+    "source_passage_pages": [
+      5,
+      6
+    ],
+    "source_passages": [
+      "Synthesis of compounds 12a,b,14,15a,b, and 19; reagents and conditions: (a) K 2CO 3, DMF, r.t., 74 h",
+      "These conditions were further used to afford compounds 11a,band 14by the reaction of the bromo derivative 6with compounds 10a,b"
+    ],
+    "validation_status": "validated",
+    "requires_manual_verification": false,
+    "product_formula": "C15H14BrN5O3",
+    "product_molecular_weight": 392.21,
+    "paper_formula": null,
+    "formula_matches_paper": null,
+    "notes": "Structure is drawn in Scheme 3; the procedure is not reproduced in this paper."
+  },
+  {
+    "reaction_id": "RXN_007",
+    "reactants": [
+      "8-bromotheophylline (8-bromo-1,3-dimethyl-1H-purine-2,6(3H,7H)-dione)",
+      "2-chloro-N-(4-fluorophenyl)acetamide"
+    ],
+    "reactant_smiles": [
+      "CN1C2=C(C(=O)N(C1=O)C)NC(Br)=N2",
+      "O=C(CCl)Nc1ccc(F)cc1"
+    ],
+    "product": "2-(8-bromo-1,3-dimethyl-2,6-dioxo-2,3-dihydro-1H-purin-7(6H)-yl)-N-(4-fluorophenyl)acetamide",
+    "product_smiles": "CN1C2=C(C(=O)N(C1=O)C)N(CC(=O)Nc3ccc(F)cc3)C(Br)=N2",
+    "canonical_reactant_smiles": [
+      "Cn1c(=O)c2[nH]c(Br)nc2n(C)c1=O",
+      "O=C(CCl)Nc1ccc(F)cc1"
+    ],
+    "canonical_product_smiles": "Cn1c(=O)c2c(nc(Br)n2CC(=O)Nc2ccc(F)cc2)n(C)c1=O",
+    "reagents": [
+      "K2CO3"
+    ],
+    "catalysts": [],
+    "solvents": [
+      "DMF"
+    ],
+    "conditions": {
+      "base": "K2CO3",
+      "temperature": "room temperature",
+      "time": "74 h"
+    },
+    "reaction_type": "N7-alkylation (SN2)",
+    "mechanism": "SN2 nucleophilic substitution at the chloromethyl carbon; 8-bromotheophylline N7 attacks the alkyl chloride.",
+    "experimental_procedure": "Scheme 3 gives K2CO3, DMF, room temperature, 74 h. The experimental section cites ref. 53 for 11a,b and does not reproduce the procedure.",
+    "source_page": 5,
+    "source_reference": "Scheme 3 (PDF p. 5; printed p. 903); chemistry text PDF p. 6 (printed p. 904)",
+    "source_passage": "Synthesis of compounds 12a,b,14,15a,b, and 19; reagents and conditions: (a) K 2CO 3, DMF, r.t., 74 h",
+    "source_passage_pages": [
+      5,
+      6
+    ],
+    "source_passages": [
+      "Synthesis of compounds 12a,b,14,15a,b, and 19; reagents and conditions: (a) K 2CO 3, DMF, r.t., 74 h",
+      "These conditions were further used to afford compounds 11a,band 14by the reaction of the bromo derivative 6with compounds 10a,b"
+    ],
+    "validation_status": "validated",
+    "requires_manual_verification": false,
+    "product_formula": "C15H13BrFN5O3",
+    "product_molecular_weight": 410.2,
+    "paper_formula": null,
+    "formula_matches_paper": null,
+    "notes": "Structure is drawn in Scheme 3; the procedure is not reproduced in this paper."
+  },
+  {
+    "reaction_id": "RXN_008",
+    "reactants": [
+      "2-(8-bromo-1,3-dimethyl-2,6-dioxo-2,3-dihydro-1H-purin-7(6H)-yl)-N-phenylacetamide",
+      "2-chloroethylamine"
+    ],
+    "reactant_smiles": [
+      "CN1C2=C(C(=O)N(C1=O)C)N(CC(=O)Nc3ccccc3)C(Br)=N2",
+      "NCCCl"
+    ],
+    "product": "2-[8-(2-chloroethylamino)-1,3-dimethyl-2,6-dioxo-2,3-dihydro-1H-purin-7(6H)-yl]-N-phenylacetamide",
+    "product_smiles": "CN1C2=C(C(=O)N(C1=O)C)N(CC(=O)Nc3ccccc3)C(NCCCl)=N2",
+    "canonical_reactant_smiles": [
+      "Cn1c(=O)c2c(nc(Br)n2CC(=O)Nc2ccccc2)n(C)c1=O",
+      "NCCCl"
+    ],
+    "canonical_product_smiles": "Cn1c(=O)c2c(nc(NCCCl)n2CC(=O)Nc2ccccc2)n(C)c1=O",
+    "reagents": [
+      "2-chloroethylamine hydrochloride",
+      "K2CO3"
+    ],
+    "catalysts": [],
+    "solvents": [
+      "DMF"
+    ],
+    "conditions": {
+      "base": "K2CO3",
+      "temperature": "90 °C",
+      "time": "9 h",
+      "workup": "acidified ice water (pH 4, 35% HCl), recrystallization from ethanol/DMF",
+      "yield": "17%",
+      "melting_point": "263-266 °C"
+    },
+    "reaction_type": "C8 aromatic nucleophilic substitution (SNAr)",
+    "mechanism": "Addition-elimination SNAr: 2-chloroethylamine displaces the C8 bromide of 11a.",
+    "experimental_procedure": "11a (0.25 g, 0.64 mmol), 2-chloroethylamine hydrochloride (0.37 g, 3.19 mmol), and K2CO3 (0.44 g, 3.19 mmol) in DMF (5 mL) were stirred at 90 °C for 9 h. The mixture was cooled and poured onto acidified ice water (pH 4, 35% HCl); the precipitate was filtered, washed, dried, and recrystallized from ethanol/DMF; pale green powder, 0.04 g, 17%, mp 263-266 °C.",
+    "source_page": 16,
+    "source_reference": "Scheme 3 (PDF p. 5; printed p. 903); experimental procedure PDF p. 16 (printed p. 914)",
+    "source_passage": "(b) 2-chloroethylamine hydrochloride, K 2CO 3, DMF, 90 °C, 9 h, for 12a",
+    "source_passage_pages": [
+      5,
+      16
+    ],
+    "source_passages": [
+      "(b) 2-chloroethylamine hydrochloride, K 2CO 3, DMF, 90 °C, 9 h, for 12a",
+      "A mixture of 11a (0.25 g, 0.64 mmol), 2-chloroethylamine hydrochloride (0.37 g, 3.19 mmol) and potassium carbonate (0.44 g, 3.19 mmol) in DMF (5 ml) wasstirred at 90 °C for 9 h."
+    ],
+    "validation_status": "validated",
+    "requires_manual_verification": false,
+    "product_formula": "C17H19ClN6O3",
+    "product_molecular_weight": 390.83,
+    "paper_formula": "C17H19ClN6O3",
+    "formula_matches_paper": true,
+    "notes": ""
+  },
+  {
+    "reaction_id": "RXN_009",
+    "reactants": [
+      "2-(8-bromo-1,3-dimethyl-2,6-dioxo-2,3-dihydro-1H-purin-7(6H)-yl)-N-(4-fluorophenyl)acetamide",
+      "aniline"
+    ],
+    "reactant_smiles": [
+      "CN1C2=C(C(=O)N(C1=O)C)N(CC(=O)Nc3ccc(F)cc3)C(Br)=N2",
+      "Nc1ccccc1"
+    ],
+    "product": "2-[1,3-dimethyl-2,6-dioxo-8-(phenylamino)-2,3-dihydro-1H-purin-7(6H)-yl]-N-(4-fluorophenyl)acetamide",
+    "product_smiles": "CN1C2=C(C(=O)N(C1=O)C)N(CC(=O)Nc3ccc(F)cc3)C(Nc4ccccc4)=N2",
+    "canonical_reactant_smiles": [
+      "Cn1c(=O)c2c(nc(Br)n2CC(=O)Nc2ccc(F)cc2)n(C)c1=O",
+      "Nc1ccccc1"
+    ],
+    "canonical_product_smiles": "Cn1c(=O)c2c(nc(Nc3ccccc3)n2CC(=O)Nc2ccc(F)cc2)n(C)c1=O",
+    "reagents": [
+      "aniline",
+      "K2CO3"
+    ],
+    "catalysts": [],
+    "solvents": [
+      "DMF"
+    ],
+    "conditions": {
+      "base": "K2CO3",
+      "temperature": "80 °C",
+      "time": "12 h",
+      "workup": "acidified ice water (pH 4, 35% HCl), recrystallization from ethanol/DMF",
+      "yield": "18%",
+      "melting_point": ">300 °C"
+    },
+    "reaction_type": "C8 aromatic nucleophilic substitution (SNAr)",
+    "mechanism": "Addition-elimination SNAr: aniline displaces the C8 bromide of 11b.",
+    "experimental_procedure": "Aniline (0.16 mL, 1.76 mmol) was added to 11b (0.25 g, 0.61 mmol) and K2CO3 (0.25 g, 1.8 mmol) in DMF (5 mL). The mixture was stirred at 80 °C for 12 h, cooled, poured onto acidified ice water (pH 4, 35% HCl), filtered, washed, dried, and recrystallized from ethanol/DMF; buff powder, 0.045 g, 18%, mp >300 °C.",
+    "source_page": 16,
+    "source_reference": "Scheme 3 (PDF p. 5; printed p. 903); experimental procedure PDF p. 16 (printed p. 914)",
+    "source_passage": "(c) aniline, K 2CO 3, DMF, 80 °C, 12 h, for 12b",
+    "source_passage_pages": [
+      5,
+      16
+    ],
+    "source_passages": [
+      "(c) aniline, K 2CO 3, DMF, 80 °C, 12 h, for 12b",
+      "Aniline (0.16 ml, 1.76 mmol) was added to a mixture of 11b (0.25 g, 0.61 mmol) and potassium carbonate (0.25 g, 1.8 mmol) in DMF (5 ml). The resulting reaction mixture was stirred at 80 °C for 12 h."
+    ],
+    "validation_status": "validated",
+    "requires_manual_verification": false,
+    "product_formula": "C21H19FN6O3",
+    "product_molecular_weight": 422.42,
+    "paper_formula": "C21H19FN6O3",
+    "formula_matches_paper": true,
+    "notes": ""
+  },
+  {
+    "reaction_id": "RXN_010",
+    "reactants": [
+      "8-bromotheophylline (8-bromo-1,3-dimethyl-1H-purine-2,6(3H,7H)-dione)",
+      "N-(2-chloroethyl)benzamide"
+    ],
+    "reactant_smiles": [
+      "CN1C2=C(C(=O)N(C1=O)C)NC(Br)=N2",
+      "O=C(NCCCl)c1ccccc1"
+    ],
+    "product": "N-[2-(8-bromo-1,3-dimethyl-2,6-dioxo-2,3-dihydro-1H-purin-7(6H)-yl)ethyl]benzamide",
+    "product_smiles": "CN1C2=C(C(=O)N(C1=O)C)N(CCNC(=O)c3ccccc3)C(Br)=N2",
+    "canonical_reactant_smiles": [
+      "Cn1c(=O)c2[nH]c(Br)nc2n(C)c1=O",
+      "O=C(NCCCl)c1ccccc1"
+    ],
+    "canonical_product_smiles": "Cn1c(=O)c2c(nc(Br)n2CCNC(=O)c2ccccc2)n(C)c1=O",
+    "reagents": [
+      "K2CO3"
+    ],
+    "catalysts": [],
+    "solvents": [
+      "DMF"
+    ],
+    "conditions": {
+      "base": "K2CO3",
+      "temperature": "80 °C",
+      "time": "8 h",
+      "preactivation": "100 °C for 2 h",
+      "workup": "cold water, glacial acetic acid, dichloromethane",
+      "yield": "53%"
+    },
+    "reaction_type": "N7-alkylation (SN2)",
+    "mechanism": "SN2 nucleophilic substitution at the chloroethyl carbon; 8-bromotheophylline N7 attacks the alkyl chloride.",
+    "experimental_procedure": "8-Bromotheophylline 6 (0.70 g, 2.77 mmol) and K2CO3 (0.96 g, 6.93 mmol) in DMF (8 mL) were stirred at 100 °C for 2 h. Intermediate 2 (1.02 g, 5.55 mmol) in DMF (3 mL) was added; the mixture was stirred at 80 °C for 8 h. Cold water (30 mL) was added, the mixture was neutralized with glacial acetic acid and filtered, and the filtrate was extracted with dichloromethane. The organic layer was washed with water and brine, dried, and concentrated; orange oil, 0.53 g, 53%.",
+    "source_page": 16,
+    "source_reference": "Scheme 3 (PDF p. 5; printed p. 903); experimental procedure PDF p. 16 (printed p. 914)",
+    "source_passage": "(d) K 2CO 3, DMF, 80 °C, 8 h",
+    "source_passage_pages": [
+      5,
+      16
+    ],
+    "source_passages": [
+      "(d) K 2CO 3, DMF, 80 °C, 8 h",
+      "A mixture of 8-bromotheophylline 6(0.70 g, 2.77 mmol) and potassium carbonate (0.96 g, 6.93 mmol) in DMF (8 ml) was stirred at 100 °C for 2 h."
+    ],
+    "validation_status": "validated",
+    "requires_manual_verification": false,
+    "product_formula": "C16H16BrN5O3",
+    "product_molecular_weight": 406.24,
+    "paper_formula": "C16H16BrN5O3",
+    "formula_matches_paper": true,
+    "notes": ""
+  },
+  {
+    "reaction_id": "RXN_011",
+    "reactants": [
+      "N-[2-(8-bromo-1,3-dimethyl-2,6-dioxo-2,3-dihydro-1H-purin-7(6H)-yl)ethyl]benzamide",
+      "aniline"
+    ],
+    "reactant_smiles": [
+      "CN1C2=C(C(=O)N(C1=O)C)N(CCNC(=O)c3ccccc3)C(Br)=N2",
+      "Nc1ccccc1"
+    ],
+    "product": "N-{2-[1,3-dimethyl-2,6-dioxo-8-(phenylamino)-2,3-dihydro-1H-purin-7(6H)-yl]ethyl}benzamide",
+    "product_smiles": "CN1C2=C(C(=O)N(C1=O)C)N(CCNC(=O)c3ccccc3)C(Nc4ccccc4)=N2",
+    "canonical_reactant_smiles": [
+      "Cn1c(=O)c2c(nc(Br)n2CCNC(=O)c2ccccc2)n(C)c1=O",
+      "Nc1ccccc1"
+    ],
+    "canonical_product_smiles": "Cn1c(=O)c2c(nc(Nc3ccccc3)n2CCNC(=O)c2ccccc2)n(C)c1=O",
+    "reagents": [
+      "aniline",
+      "NaOAc"
+    ],
+    "catalysts": [],
+    "solvents": [
+      "HOAc",
+      "DMF"
+    ],
+    "conditions": {
+      "additive": "NaOAc",
+      "solvent_ratio": "glacial acetic acid/DMF (2:1)",
+      "temperature": "80 °C",
+      "time": "12 h after 30 min pre-stir",
+      "workup": "cold water, dichloromethane, 1 M HCl, brine",
+      "yield": "71%"
+    },
+    "reaction_type": "C8 aromatic nucleophilic substitution (SNAr)",
+    "mechanism": "Addition-elimination SNAr: aniline displaces the C8 bromide of 14 under acidic/buffered conditions.",
+    "experimental_procedure": "Aniline (0.50 mL, 5.49 mmol) was added to 14 (0.41 g, 1.02 mmol) and DMF (1 mL) in glacial acetic acid (7 mL). The mixture was stirred at 80 °C for 30 min, NaOAc (0.45 g, 5.48 mmol) was added, and stirring continued for 12 h. The mixture was poured into cold water, extracted with dichloromethane, washed with 1 M HCl and brine, dried, and concentrated; brown oil, 0.30 g, 71%.",
+    "source_page": 16,
+    "source_reference": "Scheme 3 (PDF p. 5; printed p. 903); experimental procedure PDF p. 16 (printed p. 914)",
+    "source_passage": "(e) aniline for 15aor 4-fluoroaniline for 15b, NaOAc, HOAc, DMF, 80 °C, 12 h",
+    "source_passage_pages": [
+      5,
+      16
+    ],
+    "source_passages": [
+      "(e) aniline for 15aor 4-fluoroaniline for 15b, NaOAc, HOAc, DMF, 80 °C, 12 h",
+      "Aniline or 4-fluoroaniline (5.49 mmol) was added to a mixture of 14 (0.41 g, 1.02 mmol) and DMF (1 ml) in glacial acetic acid (7ml). The reaction mixture was stirred at 80 °C for 30 minutes"
+    ],
+    "validation_status": "validated",
+    "requires_manual_verification": false,
+    "product_formula": "C22H22N6O3",
+    "product_molecular_weight": 418.46,
+    "paper_formula": "C22H22N6O3",
+    "formula_matches_paper": true,
+    "notes": ""
+  },
+  {
+    "reaction_id": "RXN_012",
+    "reactants": [
+      "N-[2-(8-bromo-1,3-dimethyl-2,6-dioxo-2,3-dihydro-1H-purin-7(6H)-yl)ethyl]benzamide",
+      "4-fluoroaniline"
+    ],
+    "reactant_smiles": [
+      "CN1C2=C(C(=O)N(C1=O)C)N(CCNC(=O)c3ccccc3)C(Br)=N2",
+      "Nc1ccc(F)cc1"
+    ],
+    "product": "N-{2-[8-(4-fluorophenylamino)-1,3-dimethyl-2,6-dioxo-2,3-dihydro-1H-purin-7(6H)-yl]ethyl}benzamide",
+    "product_smiles": "CN1C2=C(C(=O)N(C1=O)C)N(CCNC(=O)c3ccccc3)C(Nc4ccc(F)cc4)=N2",
+    "canonical_reactant_smiles": [
+      "Cn1c(=O)c2c(nc(Br)n2CCNC(=O)c2ccccc2)n(C)c1=O",
+      "Nc1ccc(F)cc1"
+    ],
+    "canonical_product_smiles": "Cn1c(=O)c2c(nc(Nc3ccc(F)cc3)n2CCNC(=O)c2ccccc2)n(C)c1=O",
+    "reagents": [
+      "4-fluoroaniline",
+      "NaOAc"
+    ],
+    "catalysts": [],
+    "solvents": [
+      "HOAc",
+      "DMF"
+    ],
+    "conditions": {
+      "additive": "NaOAc",
+      "solvent_ratio": "glacial acetic acid/DMF (2:1)",
+      "temperature": "80 °C",
+      "time": "12 h after 30 min pre-stir",
+      "workup": "cold water, dichloromethane, 1 M HCl, brine",
+      "yield": "33%",
+      "melting_point": "100-101 °C"
+    },
+    "reaction_type": "C8 aromatic nucleophilic substitution (SNAr)",
+    "mechanism": "Addition-elimination SNAr: 4-fluoroaniline displaces the C8 bromide of 14 under acidic/buffered conditions.",
+    "experimental_procedure": "The procedure for 15a was used with 4-fluoroaniline (0.53 mL, 5.49 mmol) instead of aniline; pale yellow crystals, 0.15 g, 33%, mp 100-101 °C.",
+    "source_page": 16,
+    "source_reference": "Scheme 3 (PDF p. 5; printed p. 903); experimental procedure PDF p. 16 (printed p. 914)",
+    "source_passage": "(e) aniline for 15aor 4-fluoroaniline for 15b, NaOAc, HOAc, DMF, 80 °C, 12 h",
+    "source_passage_pages": [
+      5,
+      16
+    ],
+    "source_passages": [
+      "(e) aniline for 15aor 4-fluoroaniline for 15b, NaOAc, HOAc, DMF, 80 °C, 12 h",
+      "The synthesis was performed utilizing 4-fluoroaniline (0.53 ml) to give pale yellow crystals, yield 0.15 g, 33%; mp 100 –101 °C"
+    ],
+    "validation_status": "validated",
+    "requires_manual_verification": false,
+    "product_formula": "C22H21FN6O3",
+    "product_molecular_weight": 436.45,
+    "paper_formula": "C22H21FN6O3",
+    "formula_matches_paper": true,
+    "notes": ""
+  },
+  {
+    "reaction_id": "RXN_013",
+    "reactants": [
+      "8-bromotheophylline (8-bromo-1,3-dimethyl-1H-purine-2,6(3H,7H)-dione)",
+      "3-chloro-N-(4-sulfamoylphenyl)propanamide"
+    ],
+    "reactant_smiles": [
+      "CN1C2=C(C(=O)N(C1=O)C)NC(Br)=N2",
+      "O=C(CCCl)Nc1ccc(S(N)(=O)=O)cc1"
+    ],
+    "product": "3-(8-bromo-1,3-dimethyl-2,6-dioxo-2,3-dihydro-1H-purin-7(6H)-yl)-N-(4-sulfamoylphenyl)propanamide intermediate (proposed)",
+    "product_smiles": "CN1C2=C(C(=O)N(C1=O)C)N(CCC(=O)Nc3ccc(S(N)(=O)=O)cc3)C(Br)=N2",
+    "canonical_reactant_smiles": [
+      "Cn1c(=O)c2[nH]c(Br)nc2n(C)c1=O",
+      "NS(=O)(=O)c1ccc(NC(=O)CCCl)cc1"
+    ],
+    "canonical_product_smiles": "Cn1c(=O)c2c(nc(Br)n2CCC(=O)Nc2ccc(S(N)(=O)=O)cc2)n(C)c1=O",
+    "reagents": [
+      "NaH"
+    ],
+    "catalysts": [],
+    "solvents": [
+      "DMF"
+    ],
+    "conditions": {
+      "base": "NaH",
+      "temperature": "110 °C",
+      "time": "15 h",
+      "preactivation": "100 °C for 2 h",
+      "note": "17 is not isolated; it cyclizes in situ"
+    },
+    "reaction_type": "N7-alkylation (SN2)",
+    "mechanism": "SN2 nucleophilic substitution at the chloroethyl carbon; 8-bromotheophylline N7 attacks the alkyl chloride. The resulting intermediate undergoes in situ cyclization.",
+    "experimental_procedure": "8-Bromotheophylline 6 (0.5 g, 1.93 mmol) and NaH (0.139 g, 5.79 mmol) in DMF (7 mL) were stirred at 100 °C for 2 h. Intermediate 16 (1.01 g, 3.86 mmol) in DMF (3 mL) was added, and the mixture was stirred at 110 °C for 15 h. The paper states that the basic conditions cause the N-amide of intermediate 17 to undergo intramolecular aromatic nucleophilic substitution in the same pot, followed by keto-to-enol tautomerization to 19. Intermediate 17 is not isolated.",
+    "source_page": 17,
+    "source_reference": "Scheme 3 (PDF p. 5; printed p. 903); experimental procedure and mechanism PDF p. 17 (printed p. 915) and PDF p. 6 (printed p. 904)",
+    "source_passage": "A mixture of 8-bromotheophylline 6(0.5 g, 1.93 mmol) and sodium hydride (0.139 g, 5.79 mmol) in DMF (7 ml) wasstirred at 100 °C for 2 h.",
+    "source_passage_pages": [
+      17,
+      6
+    ],
+    "source_passages": [
+      "A mixture of 8-bromotheophylline 6(0.5 g, 1.93 mmol) and sodium hydride (0.139 g, 5.79 mmol) in DMF (7 ml) wasstirred at 100 °C for 2 h.",
+      "rendered N-amide of intermediate 17 to undergo intramolecular aromatic nucleophilic substitution"
+    ],
+    "validation_status": "requires_manual_verification",
+    "requires_manual_verification": true,
+    "product_formula": "C16H17BrN6O5S",
+    "product_molecular_weight": 485.32,
+    "paper_formula": null,
+    "formula_matches_paper": null,
+    "notes": "17 is drawn in Scheme 3 but is not isolated or characterized. Its SMILES is derived from the Scheme 3 connectivity and is flagged for manual verification."
+  },
+  {
+    "reaction_id": "RXN_014",
+    "reactants": [
+      "3-(8-bromo-1,3-dimethyl-2,6-dioxo-2,3-dihydro-1H-purin-7(6H)-yl)-N-(4-sulfamoylphenyl)propanamide intermediate (proposed)"
+    ],
+    "reactant_smiles": [
+      "CN1C2=C(C(=O)N(C1=O)C)N(CCC(=O)Nc3ccc(S(N)(=O)=O)cc3)C(Br)=N2"
+    ],
+    "product": "4-(1,3-dimethyl-2,4-dioxo-1,2,3,4,6,7-hexahydropyrimido[2,1-f]purin-9-yl)benzenesulfonamide keto intermediate (proposed)",
+    "product_smiles": "Cn1c(=O)c2c(nc3n2CCC(=O)N3c2ccc(S(N)(=O)=O)cc2)n(C)c1=O",
+    "canonical_reactant_smiles": [
+      "Cn1c(=O)c2c(nc(Br)n2CCC(=O)Nc2ccc(S(N)(=O)=O)cc2)n(C)c1=O"
+    ],
+    "canonical_product_smiles": "Cn1c(=O)c2c(nc3n2CCC(=O)N3c2ccc(S(N)(=O)=O)cc2)n(C)c1=O",
+    "reagents": [],
+    "catalysts": [],
+    "solvents": [
+      "DMF"
+    ],
+    "conditions": {
+      "base": "NaH",
+      "temperature": "110 °C",
+      "time": "in situ during the 15 h reaction",
+      "note": "18 is proposed as the cyclized keto intermediate and is not isolated"
+    },
+    "reaction_type": "Intramolecular aromatic nucleophilic substitution (cyclization)",
+    "mechanism": "The N-amide of 17 attacks the C8 carbon and displaces bromide, forming the fused pyrimido[2,1-f]purine ring.",
+    "experimental_procedure": "No separate procedure is reported. The paper states that the intermediate 17 undergoes intramolecular aromatic nucleophilic substitution of the C-8 bromo group in the same pot to give 18.",
+    "source_page": 6,
+    "source_reference": "Scheme 3 (PDF p. 5; printed p. 903); mechanism PDF p. 6 (printed p. 904)",
+    "source_passage": "The used basic conditions rendered N-amide of intermediate 17 to undergo intramolecular aromatic nucleophilic substitution of the C-8 bromo group in the same pot to give 18.",
+    "source_passage_pages": [
+      6
+    ],
+    "source_passages": [
+      "The used basic conditions rendered N-amide of intermediate 17 to undergo intramolecular aromatic nucleophilic substitution of the C-8 bromo group in the same pot to give 18."
+    ],
+    "validation_status": "requires_manual_verification",
+    "requires_manual_verification": true,
+    "product_formula": "C16H16N6O5S",
+    "product_molecular_weight": 404.41,
+    "paper_formula": null,
+    "formula_matches_paper": null,
+    "notes": "18 is a proposed, non-isolated keto intermediate. Its SMILES is derived from the Scheme 3 connectivity and the text; it is flagged for manual verification."
+  },
+  {
+    "reaction_id": "RXN_015",
+    "reactants": [
+      "4-(1,3-dimethyl-2,4-dioxo-1,2,3,4,6,7-hexahydropyrimido[2,1-f]purin-9-yl)benzenesulfonamide keto intermediate (proposed)"
+    ],
+    "reactant_smiles": [
+      "Cn1c(=O)c2c(nc3n2CCC(=O)N3c2ccc(S(N)(=O)=O)cc2)n(C)c1=O"
+    ],
+    "product": "4-(8-hydroxy-1,3-dimethyl-2,4-dioxo-1,2,3,4-tetrahydropyrimido[2,1-f]purin-9(6H)-yl)benzenesulfonamide",
+    "product_smiles": "Cn1c(=O)c2c(nc3n2CC=C(O)N3c2ccc(S(N)(=O)=O)cc2)n(C)c1=O",
+    "canonical_reactant_smiles": [
+      "Cn1c(=O)c2c(nc3n2CCC(=O)N3c2ccc(S(N)(=O)=O)cc2)n(C)c1=O"
+    ],
+    "canonical_product_smiles": "Cn1c(=O)c2c(nc3n2CC=C(O)N3c2ccc(S(N)(=O)=O)cc2)n(C)c1=O",
+    "reagents": [],
+    "catalysts": [],
+    "solvents": [
+      "DMF"
+    ],
+    "conditions": {
+      "temperature": "110 °C",
+      "time": "in situ during the 15 h reaction",
+      "note": "keto-to-enol tautomeric shift; the enol form 19 is isolated",
+      "yield": "40%",
+      "melting_point": "180-181 °C"
+    },
+    "reaction_type": "Keto-enol tautomerization",
+    "mechanism": "Keto-to-enol tautomeric shift at C-8 of the tricyclic ring gives the isolated enol form 19.",
+    "experimental_procedure": "After the one-pot reaction of 6 with 16, the mixture was cooled, poured onto ice water (100 mL), and neutralized with 35% HCl. The precipitate was filtered; the aqueous filtrate was concentrated at room temperature for several days and the formed precipitate was filtered and dried; pale brown solid, 0.31 g, 40%, mp 180-181 °C.",
+    "source_page": 6,
+    "source_reference": "Scheme 3 (PDF p. 5; printed p. 903); mechanism PDF p. 6 (printed p. 904); experimental procedure PDF p. 17 (printed p. 915)",
+    "source_passage": "The obtained cyclization was followed by a keto-to-enol tautomeric shift at C-8 of the tricyclic ringto give compound 19",
+    "source_passage_pages": [
+      6,
+      17
+    ],
+    "source_passages": [
+      "The obtained cyclization was followed by a keto-to-enol tautomeric shift at C-8 of the tricyclic ringto give compound 19",
+      "to give a pale brownsolid, yield 0.31 g, 40%; mp 180-181 °C"
+    ],
+    "validation_status": "validated",
+    "requires_manual_verification": false,
+    "product_formula": "C16H16N6O5S",
+    "product_molecular_weight": 404.41,
+    "paper_formula": "C16H16N6O5S",
+    "formula_matches_paper": true,
+    "notes": ""
+  }
+]

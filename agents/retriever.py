@@ -107,7 +107,19 @@ def retriever_agent(state: ReactionState) -> dict[str, Any]:
 
     query = build_chemistry_query(state)
 
-    document_ids = state.get("document_ids", [])
+    # Authorization scope: user_id comes from the authenticated API principal.
+    # Retrieval uses database UUIDs, never checksums or client-supplied paths.
+    user_id = state.get("user_id")
+    document_ids = state.get("retrieval_document_ids") or []
+    if not user_id:
+        return {
+            "external_doc_available": False,
+            "retrieved_context": [],
+            "warnings": state.get("warnings", [])
+            + ["Document retrieval requires an authenticated user."],
+            "status": "retrieved",
+        }
+
     metadata_filter = (
         {"document_id": {"$in": document_ids}}
         if document_ids
@@ -118,6 +130,8 @@ def retriever_agent(state: ReactionState) -> dict[str, Any]:
         query=query,
         k=RRF_CANDIDATE_COUNT,
         metadata_filter=metadata_filter,
+        user_id=str(user_id),
+        document_ids=document_ids,
     )
 
     if not rrf_candidates:

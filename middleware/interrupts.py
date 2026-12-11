@@ -25,8 +25,6 @@ def require_human_review(state: State) -> InterruptDecision:
     retries = state.get("retry_count", {})
 
     confidence = state.get("confidence")
-    if not confidence:
-        confidence = 0.0
 
     predictor_retry = retries.get("predictor", 0)
     verifier_retry = retries.get("verifier", 0)
@@ -62,7 +60,8 @@ def require_human_review(state: State) -> InterruptDecision:
     # -----------------------------------------
 
     if (
-        confidence < MIN_CONFIDENCE_THRESHOLD
+        confidence is not None
+        and confidence < MIN_CONFIDENCE_THRESHOLD
         and predictor_retry >= MAX_PREDICTOR_RETRIES
     ):
         return {

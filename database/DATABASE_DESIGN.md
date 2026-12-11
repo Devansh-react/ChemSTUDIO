@@ -1,5 +1,11 @@
 # Chem Process Studio - Database Design Plan
 
+> **Historical design proposal.** This document predates the implemented
+> PostgreSQL + pgvector architecture and still describes Chroma/BM25 as separate
+> stores. The authoritative implementation is documented in `Readme.MD` and
+> `V2.source_documentation/V2_retriever.md`, with schema details in
+> `database/models.py` and `database/chem_process_studio_schema.sql`.
+
 ## Overview
 
 This document outlines the proposed database architecture for Chem Process Studio, transitioning from the current file-based/local-storage approach to a production-ready multi-database system.
