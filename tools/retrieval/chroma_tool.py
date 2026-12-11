@@ -49,27 +49,33 @@ def normalise_text(text: str) -> str:
     return " ".join(text.split())
 
 # Creates a unique permanent ID for every chunk.
-def build_chunk_id(document:Document):
-    """
-    Create a stable ID for one chunk.
+def build_chunk_id(document: Document) -> str:
+    """Create a content-addressed ID for one chunk.
 
-    Same source document + page + chunk index + normalized text
-    creates the same ID, so re-ingesting an unchanged PDF does not
-    create duplicate vectors.
-    
+    The source path is deliberately excluded from the identity: every upload
+    is stored under a new UUID filename, so including it would make an
+    unchanged PDF look like a different document on every re-upload.
+
+    The document checksum, page, chunk index, and normalized content hash are
+    stable across files and users. When no document checksum is available
+    (for example in a direct unit-test document), the content hash itself is
+    used as the identity.
     """
     metadata = document.metadata
-    
-    source = str(
-        metadata.get("source") or metadata.get("pdf_name") or " unkown_source"
-    )
-    
+
     page = str(metadata.get("page", "unknown_page"))
-    content = normalise_text(document.page_content)
     chunk_index = str(metadata.get("chunk_index", "unknown_chunk"))
-    
-    raw_key = f"{source}|{page}|{content}|{chunk_index}"
-    
+    content = normalise_text(document.page_content)
+    content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    document_checksum = str(
+        metadata.get("document_checksum")
+        or metadata.get("document_id")
+        or ""
+    ).strip()
+
+    identity = document_checksum or content_hash
+    raw_key = f"{identity}|{page}|{chunk_index}|{content_hash}"
+
     return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
 
 # Prepares every chunk before saving it in Chroma.

@@ -1,13 +1,14 @@
 import math
 import os
 from datetime import datetime
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import requests
 from dotenv import load_dotenv
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from Config.settings import get_settings
 from tools.chemistry.reagent_resolver import (
     build_model_reactants,
     collect_reagent_smiles,
@@ -55,7 +56,11 @@ class ReactionPredictor:
 
         self.request = request
 
-        self.base_url = os.getenv("MODEL_ENDPOINT", "").rstrip("/")
+        self.base_url = (
+            os.getenv("MODEL_ENDPOINT")
+            or get_settings().model_endpoint
+            or ""
+        ).rstrip("/")
 
         if not self.base_url:
             raise ValueError("MODEL_ENDPOINT not found.")
@@ -87,6 +92,12 @@ class ReactionPredictor:
         self.session.mount("https://", adapter)
         self.session.mount("http://", adapter)
 
+        # Health checks should fail fast instead of multiplying timeouts.
+        self.health_session = requests.Session()
+        health_adapter = HTTPAdapter(max_retries=Retry(total=0))
+        self.health_session.mount("https://", health_adapter)
+        self.health_session.mount("http://", health_adapter)
+
         # The deployed service exposes inference at /predict. A health route
         # is optional and must not prevent valid prediction requests.
         self.predict_endpoint = f"{self.base_url}/predict"
@@ -100,15 +111,15 @@ class ReactionPredictor:
     # Health Check
     # --------------------------------------------------
 
-    def check_health(self) -> bool:
+    def check_health(self, timeout: float = 10) -> bool:
         """Return whether an optional `/health` endpoint is available."""
 
         health_url = f"{self.base_url}/health"
 
         try:
-            response = self.session.get(
+            response = self.health_session.get(
                 health_url,
-                timeout=10
+                timeout=timeout
             )
             return response.ok
 
@@ -121,10 +132,37 @@ class ReactionPredictor:
 
     def build_model_input(self) -> Dict[str, Any]:
 
-        conditions = self.request.get("conditions", {})
-        base_reactants = self.request.get(
-            "original_smiles", self.request["canonical_smiles"]
+        canonical_smiles = self.request.get("canonical_smiles")
+        original_smiles = self.request.get("original_smiles")
+
+        canonical = (
+            canonical_smiles.strip()
+            if isinstance(canonical_smiles, str)
+            else ""
         )
+        original = (
+            original_smiles.strip()
+            if isinstance(original_smiles, str)
+            else ""
+        )
+
+        base_reactants = original or canonical
+        if not base_reactants:
+            raise ValueError(
+                "Prediction requires a non-empty reactant SMILES string."
+            )
+
+        mechanism = self.request.get("mechanism")
+        if not isinstance(mechanism, str) or not mechanism.strip():
+            raise ValueError(
+                "Prediction requires a non-empty reaction mechanism."
+            )
+
+        conditions = self.request.get("conditions") or {}
+        if not isinstance(conditions, dict):
+            raise ValueError(
+                "Reaction conditions must be a mapping."
+            )
 
         # The deployed endpoint only accepts `reactants` and `mechanism`.
         # Fold resolvable reagents into the reactants string so oxidants,
@@ -134,7 +172,7 @@ class ReactionPredictor:
 
         payload = {
             "reactants": self.model_reactants,
-            "mechanism": self.request["mechanism"],
+            "mechanism": mechanism,
         }
 
         optional_fields = [
@@ -194,14 +232,16 @@ class ReactionPredictor:
                     "Prediction API returned an invalid response format."
                 )
 
-            if not data.get("success", False):
+            if data.get("success") is not True:
+                error = data.get("error") or data.get("detail")
+                if not isinstance(error, str) or not error.strip():
+                    error = "Prediction failed."
+                raise PredictionAPIError(error.strip()[:500])
 
+            prediction = data.get("prediction")
+            if not isinstance(prediction, str) or not prediction.strip():
                 raise PredictionAPIError(
-
-                    data.get(
-                        "error",
-                        "Prediction failed."
-                    )
+                    "Prediction API returned no prediction."
                 )
 
             return data
@@ -212,11 +252,21 @@ class ReactionPredictor:
                 "Prediction API timed out."
             )
 
-        except requests.RequestException as e:
+        except requests.HTTPError as error:
+            status_code = (
+                error.response.status_code
+                if error.response is not None
+                else "unknown"
+            )
+            raise PredictionAPIError(
+                f"Prediction API returned HTTP {status_code}."
+            ) from error
+
+        except requests.RequestException as error:
 
             raise PredictionConnectionError(
-                f"Prediction API request failed.\n{e}"
-            )
+                "Prediction API request failed."
+            ) from error
 
     # --------------------------------------------------
     # Postprocess
@@ -294,17 +344,17 @@ class ReactionPredictor:
         )
 
     @staticmethod
-    def _parse_confidence(value: Any) -> float:
-        """Return a finite confidence score in the API's expected range."""
+    def _parse_confidence(value: Any) -> Optional[float]:
+        """Return a valid confidence score, or None when it is unavailable."""
         try:
             confidence = float(value)
         except (TypeError, ValueError):
-            return 0.0
+            return None
 
-        if not math.isfinite(confidence):
-            return 0.0
+        if not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0:
+            return None
 
-        return min(max(confidence, 0.0), 1.0)
+        return confidence
 
     # --------------------------------------------------
     # Cleanup
@@ -313,3 +363,4 @@ class ReactionPredictor:
     def close(self):
 
         self.session.close()
+        self.health_session.close()

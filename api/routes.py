@@ -1,5 +1,11 @@
-from fastapi import APIRouter, Depends
+import os
+from pathlib import Path
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from starlette.concurrency import run_in_threadpool
+
+from Config.settings import get_settings
 
 from agents.supervisor import SupervisorAgent
 from graph.state import create_prediction_state
@@ -7,13 +13,146 @@ from schemas.request import PredictionRequest
 from schemas.response import PredictionResponse
 from services.pdf_inestion_services import pdf_upload
 
-from database.models import User
+from database.models import ApiKey, User
 from database.service import DatabaseService
 from database.database import Database
-from api.auth import get_current_user, require_predict_scope
+from api.auth import (
+    get_api_key_record,
+    get_current_user,
+    require_predict_scope,
+)
+from middleware.rate_limit import (
+    client_identity,
+    client_ip,
+    enforce_rate_limit,
+    get_prediction_limiter,
+)
 
 
 router = APIRouter()
+
+
+async def _resolve_document_ids(
+    db_service: DatabaseService,
+    user_id: UUID,
+    raw_document_ids: list[str],
+) -> tuple[list[str], list[str], list[dict]]:
+    """Resolve owned, active, indexed database document UUIDs.
+
+    Returns ``(checksums, database_ids, ingestion_results)``. Checksums are
+    retained in response metadata for backward compatibility; pgvector
+    retrieval receives only verified database UUIDs.
+    """
+    checksums: list[str] = []
+    database_ids: list[str] = []
+    ingestion_results: list[dict] = []
+
+    for raw_document_id in raw_document_ids:
+        try:
+            document_id = UUID(str(raw_document_id))
+        except (TypeError, ValueError) as error:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid document ID.",
+            ) from error
+
+        document = await db_service.get_document_for_user(
+            document_id, user_id
+        )
+        if document is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Document not found.",
+            )
+        if document.deletion_status != "active":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Document is pending deletion.",
+            )
+        if (
+            document.ingestion_status != "completed"
+            or document.indexing_status != "indexed"
+            or not document.indexing_version
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Document index is not ready.",
+            )
+
+        if document.checksum_sha256 not in checksums:
+            checksums.append(document.checksum_sha256)
+        if str(document.id) not in database_ids:
+            database_ids.append(str(document.id))
+
+        ingestion_results.append(
+            {
+                "success": True,
+                "document_id": document.checksum_sha256,
+                "db_document_id": str(document.id),
+                "pdf_name": document.filename,
+                "total_pages": document.total_pages,
+                "chunks_created": document.chunk_count,
+                "indexing_version": document.indexing_version,
+                "reused": True,
+            }
+        )
+
+    return checksums, database_ids, ingestion_results
+
+
+def _legacy_pdf_roots() -> list[Path]:
+    """Return allowed roots for the deprecated server-path PDF input."""
+    settings = get_settings()
+    configured = os.getenv(
+        "PDF_CONTEXT_ALLOWED_ROOTS",
+        settings.pdf_context_allowed_roots,
+    )
+    raw_roots = [
+        root.strip()
+        for root in configured.split(os.pathsep)
+        if root.strip()
+    ]
+    raw_roots.append(
+        os.getenv(
+            "CHEMSTUDIO_UPLOAD_DIRECTORY",
+            settings.upload_directory,
+        )
+    )
+    roots: list[Path] = []
+    for raw_root in raw_roots:
+        root = Path(raw_root).expanduser().resolve()
+        if root not in roots:
+            roots.append(root)
+    return roots
+
+
+def _validate_legacy_pdf_paths(paths: list[str]) -> None:
+    """Reject legacy pdf_context paths outside configured upload roots."""
+    roots = _legacy_pdf_roots()
+    for raw_path in paths:
+        candidate = Path(raw_path).expanduser()
+        if candidate.suffix.lower() != ".pdf":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="pdf_context entries must be PDF files",
+            )
+        resolved = candidate.resolve()
+        normalized = os.path.normcase(str(resolved))
+        allowed = any(
+            normalized == os.path.normcase(str(root))
+            or normalized.startswith(
+                os.path.normcase(str(root)) + os.sep
+            )
+            for root in roots
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "pdf_context paths must be inside the upload "
+                    "directory or PDF_CONTEXT_ALLOWED_ROOTS"
+                ),
+            )
 
 
 @router.post(
@@ -24,10 +163,39 @@ router = APIRouter()
 )
 async def predict(
     request: PredictionRequest,
+    http_request: Request,
     user: User = Depends(get_current_user),
+    api_key_record: ApiKey = Depends(get_api_key_record),
 ):
-    # Attach user_id to request for document ownership
-    request.user_id = str(user.id)
+    settings = get_settings()
+    await enforce_rate_limit(
+        bucket="predict",
+        identity=client_identity(http_request),
+        limit=settings.predict_rate_limit_per_minute,
+    )
+
+    if request.pdf_context:
+        if not settings.allow_legacy_pdf_context:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "Legacy pdf_context server-path input is disabled. "
+                    "Upload through /documents/upload and use document_ids."
+                ),
+            )
+        if len(request.pdf_context) > settings.legacy_pdf_context_max_files:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Too many pdf_context files.",
+            )
+        _validate_legacy_pdf_paths(request.pdf_context)
+
+    if request.document_ids:
+        if "documents:read" not in (api_key_record.scopes or []):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="API key missing required scope: 'documents:read'",
+            )
 
     state = create_prediction_state(
         smiles=request.reactants,
@@ -35,28 +203,87 @@ async def predict(
         mechanism=request.mechanism,
         uploaded_docs=request.pdf_context,
     )
+    state["user_id"] = str(user.id)
+    state["retrieval_document_ids"] = []
 
     # Skip human review for API calls (non-interactive)
     state["skip_human_review"] = True
 
-    # Initialize DB service for supervisor
+    # Initialize DB service for supervisor and document ownership checks.
     db = Database()
     db.initialize()
     db_service = DatabaseService(db)
 
-    # Create supervisor with DB persistence
-    supervisor = SupervisorAgent(db_service=db_service, user_id=user.id)
+    try:
+        # Resolve already-ingested documents supplied by database UUID.
+        document_checksums: list[str] = []
+        retrieval_document_ids: list[str] = []
+        document_ingestion_results: list[dict] = []
+        if request.document_ids:
+            (
+                document_checksums,
+                retrieval_document_ids,
+                document_ingestion_results,
+            ) = await _resolve_document_ids(
+                db_service, user.id, request.document_ids
+            )
+            state["document_ids"] = document_checksums
+            state["retrieval_document_ids"] = retrieval_document_ids
+            state["pdf_ingested"] = bool(retrieval_document_ids)
+            state["external_doc_available"] = bool(retrieval_document_ids)
+            state["ingestion_results"] = document_ingestion_results
 
-    # Run PDF ingestion
-    if request.pdf_context:
-        ingestion_update = await run_in_threadpool(pdf_upload, state, request.user_id)
-        state.update(ingestion_update)
+        # Create supervisor with DB persistence
+        supervisor = SupervisorAgent(db_service=db_service, user_id=user.id)
 
-    # Run workflow with persistence
-    result = await run_in_threadpool(supervisor.run, state)
+        # Run legacy path-based PDF ingestion only when explicitly enabled.
+        if request.pdf_context:
+            ingestion_update = await run_in_threadpool(
+                pdf_upload, state, str(user.id), db_service
+            )
+            state.update(ingestion_update)
+            combined_checksums = list(
+                dict.fromkeys(
+                    [
+                        *document_checksums,
+                        *(ingestion_update.get("document_ids") or []),
+                    ]
+                )
+            )
+            combined_db_ids = list(
+                dict.fromkeys(
+                    [
+                        *retrieval_document_ids,
+                        *(ingestion_update.get("db_document_ids") or []),
+                    ]
+                )
+            )
+            state["document_ids"] = combined_checksums
+            state["retrieval_document_ids"] = combined_db_ids
+            state["pdf_ingested"] = bool(combined_db_ids)
+            state["external_doc_available"] = bool(combined_db_ids)
+            state["ingestion_results"] = [
+                *document_ingestion_results,
+                *(ingestion_update.get("ingestion_results") or []),
+            ]
 
-    # Clean up
-    await db.close()
+        await db_service.add_audit_log(
+            user_id=user.id,
+            action="retrieval_requested",
+            resource_type="document",
+            details={
+                "document_count": len(state.get("retrieval_document_ids") or []),
+                "legacy_pdf_context": bool(request.pdf_context),
+            },
+            ip_address=client_ip(http_request),
+            user_agent=http_request.headers.get("user-agent"),
+        )
+
+        # Bound concurrent prediction workflows per worker.
+        async with get_prediction_limiter():
+            result = await run_in_threadpool(supervisor.run, state)
+    finally:
+        await db.close()
 
     metadata = {
         **(result.get("prediction_metadata") or {}),
@@ -70,6 +297,7 @@ async def predict(
     return PredictionResponse(
         success=result["status"] == "completed" and bool(product_valid),
         prediction=result.get("prediction"),
+        confidence=result.get("confidence"),
         mechanism=result.get("mechanism"),
         explanation=result.get("explanation_report"),
         verification={

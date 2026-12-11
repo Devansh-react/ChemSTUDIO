@@ -125,8 +125,12 @@ def should_retry_prediction(state: State) -> RetryDecision:
     # Low confidence check
     # ---------------------------------------------------
 
-    confidence = state.get("confidence", 0.0)
-    if confidence < 0.50 and predictor_retry < MAX_PREDICTOR_RETRIES:
+    confidence = state.get("confidence")
+    if (
+        confidence is not None
+        and confidence < 0.50
+        and predictor_retry < MAX_PREDICTOR_RETRIES
+    ):
         return {
             "retry": True,
             "target": "predictor",

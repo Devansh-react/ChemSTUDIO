@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 
 from api.auth import hash_api_key
-from api.auth_routes import generate_api_key, hash_password, verify_password
+from api.auth_routes import (
+    generate_api_key,
+    hash_password,
+    password_needs_rehash,
+    verify_password,
+)
 
 
 def test_password_hash_round_trip():
     stored = hash_password("SecurePass123!")
 
+    assert stored.startswith("$argon2id$")
     assert verify_password("SecurePass123!", stored) is True
     assert verify_password("wrong-password", stored) is False
 
@@ -22,6 +29,22 @@ def test_password_hashes_are_salted():
     assert first != second
     assert verify_password("same-password", first) is True
     assert verify_password("same-password", second) is True
+
+
+def test_legacy_salted_sha256_hash_is_accepted():
+    salt = "legacy-salt"
+    legacy_hash = hashlib.sha256(("LegacyPass123!" + salt).encode()).hexdigest()
+    stored = f"{salt}:{legacy_hash}"
+
+    assert verify_password("LegacyPass123!", stored) is True
+    assert verify_password("wrong-password", stored) is False
+    assert password_needs_rehash(stored) is True
+
+
+def test_argon2_hash_does_not_need_rehash():
+    stored = hash_password("SecurePass123!")
+
+    assert password_needs_rehash(stored) is False
 
 
 def test_malformed_password_hash_is_rejected():

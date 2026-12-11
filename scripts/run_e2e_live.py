@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
 import sys
 import time
 from dataclasses import asdict, dataclass
@@ -187,6 +189,11 @@ class LiveE2E:
         assert "prediction" in body, body
         assert "verification" in body, body
         assert "metadata" in body, body
+        confidence = body.get("confidence")
+        assert confidence is None or (
+            isinstance(confidence, (int, float))
+            and 0.0 <= float(confidence) <= 1.0
+        ), body
         if body["success"]:
             assert body["prediction"], body
             return
@@ -213,10 +220,14 @@ class LiveE2E:
             return [dict(row) for row in rows]
 
     def health(self) -> str:
-        body = self._json(self._request("GET", "/", expected=200))
-        message = body.get("message", "")
-        assert "Chem Process Studio" in message, message
-        return message
+        body = self._json(self._request("GET", "/health", expected=200))
+        assert body.get("api") == "available", body
+        assert body.get("database") == "available", body
+        model = body.get("model") or {}
+        return (
+            f"status={body.get('status')} "
+            f"model={model.get('available')}"
+        )
 
     def register(self) -> str:
         self.email = f"e2e_live_{uuid4().hex[:12]}@example.com"
@@ -490,7 +501,7 @@ class LiveE2E:
             pdf_context=[str(PDF_FIXTURE)],
             key=key,
         )
-        assert body["success"] is True, body
+        self._assert_prediction_contract(body)
         results = body["metadata"].get("ingestion_results") or []
         assert results and results[0]["success"], results
         second_document_id = results[0]["db_document_id"]
@@ -609,7 +620,7 @@ class LiveE2E:
             expected=403,
             headers=self._headers(),
         )
-        return f"all keys revoked ({response.status_code})"
+        return f"current key revoked ({response.status_code})"
 
     def streamlit_health(self) -> str:
         response = self.session.get(
@@ -623,6 +634,15 @@ class LiveE2E:
         if not self.cleanup:
             return "skipped (use --cleanup)"
         try:
+            upload_root = Path(
+                os.getenv(
+                    "CHEMSTUDIO_UPLOAD_DIRECTORY",
+                    get_settings().upload_directory,
+                )
+            )
+            if not upload_root.is_absolute():
+                upload_root = ROOT / upload_root
+
             with self.engine.begin() as connection:
                 for user_id in self.user_ids:
                     params = {"user_id": UUID(user_id)}
@@ -644,6 +664,9 @@ class LiveE2E:
                         text("DELETE FROM users WHERE id = :user_id"),
                         params,
                     )
+                    shutil.rmtree(
+                        upload_root / str(user_id), ignore_errors=True
+                    )
         except Exception as error:
             self._record(
                 "db.cleanup",
@@ -652,7 +675,10 @@ class LiveE2E:
                 0.0,
             )
             return "cleanup failed; see warning"
-        return f"removed {len(self.user_ids)} test users and their runs"
+        return (
+            f"removed {len(self.user_ids)} test users, their runs, "
+            "and uploads"
+        )
 
     def run(self) -> int:
         if not self.check("api.health", self.health):

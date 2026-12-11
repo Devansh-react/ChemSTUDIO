@@ -32,6 +32,7 @@ ROOT = Path(__file__).parents[1]
 PDF_FIXTURE = ROOT / "test_literature.pdf"
 VARIANT_PDF = ROOT / "test-results" / "e2e_variant.pdf"
 FAKE_DOCUMENT_ID = "e2e-document-checksum"
+FAKE_DB_DOCUMENT_ID = "00000000-0000-0000-0000-0000000000e2"
 PCC_SMILES = "[O-][Cr](=O)(=O)Cl.[nH+]1ccccc1"
 
 
@@ -109,17 +110,18 @@ class _OfflinePredictor(ReactionPredictor):
         }
 
 
-def _fake_pdf_upload(state, user_id=None):
+def _fake_pdf_upload(state, user_id=None, service=None):
     return {
         "pdf_ingested": True,
         "external_doc_available": True,
         "document_ids": [FAKE_DOCUMENT_ID],
+        "db_document_ids": [FAKE_DB_DOCUMENT_ID],
         "ingestion_results": [
             {
                 "path": "fake.pdf",
                 "success": True,
                 "document_id": FAKE_DOCUMENT_ID,
-                "db_document_id": None,
+                "db_document_id": FAKE_DB_DOCUMENT_ID,
                 "chunks_created": 1,
             }
         ],
@@ -372,7 +374,7 @@ def test_predict_requires_valid_active_key(api_client):
     )
 
 
-def test_logout_revokes_every_key(api_client):
+def test_logout_revokes_only_the_current_key(api_client):
     user = _register_user(api_client, "e2e_logout")
     second = api_client.post(
         "/auth/api-keys",
@@ -382,12 +384,13 @@ def test_logout_revokes_every_key(api_client):
 
     logout = api_client.post("/auth/logout", headers=user["headers"])
     assert logout.status_code == 200
+    assert "Current API key revoked" in logout.json()["message"]
     assert api_client.get("/auth/me", headers=user["headers"]).status_code == 403
     assert (
         api_client.get(
             "/auth/me", headers={"X-API-Key": second}
         ).status_code
-        == 403
+        == 200
     )
 
 
@@ -990,8 +993,9 @@ def test_retrieval_is_scoped_to_the_users_document(
 
 
 def test_corrupt_and_missing_pdfs_do_not_break_prediction(
-    api_client, db_env, fake_llm, fake_model, real_pdf, tmp_path
+    api_client, db_env, fake_llm, fake_model, real_pdf, tmp_path, monkeypatch
 ):
+    monkeypatch.setenv("PDF_CONTEXT_ALLOWED_ROOTS", str(tmp_path))
     corrupt = tmp_path / "corrupt.pdf"
     corrupt.write_bytes(b"not a pdf")
     missing = tmp_path / "missing.pdf"
@@ -1051,14 +1055,15 @@ def test_hybrid_retrieval_ranks_relevant_fixture_chunk(
         pdf_context=[str(PDF_FIXTURE)],
     )
     assert response.status_code == 200, response.text
-    checksum = response.json()["metadata"]["ingestion_results"][0][
-        "document_id"
-    ]
+    ingestion_result = response.json()["metadata"]["ingestion_results"][0]
+    checksum = ingestion_result["document_id"]
+    db_document_id = ingestion_result["db_document_id"]
 
     candidates = hybrid_retrieve_context(
         query="SN2 polar aprotic solvent DMF nucleophilic substitution",
         k=30,
-        metadata_filter={"document_id": {"$in": [checksum]}},
+        user_id=user["user_id"],
+        document_ids=[db_document_id],
     )
 
     assert candidates
@@ -1078,7 +1083,8 @@ def test_hybrid_retrieval_ranks_relevant_fixture_chunk(
     unrelated = hybrid_retrieve_context(
         query="Diels-Alder cycloaddition of butadiene",
         k=10,
-        metadata_filter={"document_id": {"$in": [checksum]}},
+        user_id=user["user_id"],
+        document_ids=[db_document_id],
     )
     assert all(
         candidate["metadata"]["document_id"] == checksum

@@ -1,13 +1,15 @@
-"""Unit tests for the deployed reaction-prediction client."""
+﻿"""Unit tests for the deployed reaction-prediction client."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 import requests
 
 from tools.prediction.Rxn_predict_tool import (
+    PredictionAPIError,
     PredictionConnectionError,
     PredictionTimeoutError,
     ReactionPredictor,
@@ -44,6 +46,33 @@ def test_payload_ignores_unknown_condition_keys(predictor: ReactionPredictor):
     predictor.close()
 
 
+@pytest.mark.parametrize(
+    ("request_data", "expected_message"),
+    [
+        ({"mechanism": "SN2"}, "reactant SMILES"),
+        ({"canonical_smiles": "CCO"}, "reaction mechanism"),
+        (
+            {
+                "canonical_smiles": "CCO",
+                "mechanism": "Oxidation",
+                "conditions": "temperature=25 C",
+            },
+            "conditions must be a mapping",
+        ),
+    ],
+)
+def test_invalid_model_request_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, request_data, expected_message
+):
+    monkeypatch.setenv("MODEL_ENDPOINT", "https://model.example")
+    predictor = ReactionPredictor(request_data)
+
+    with pytest.raises(ValueError, match=expected_message):
+        predictor.build_model_input()
+
+    predictor.close()
+
+
 def test_payload_folds_resolved_reagents_into_reactants(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -76,16 +105,20 @@ def test_payload_folds_resolved_reagents_into_reactants(
     [
         ("0.82", 0.82),
         (0.5, 0.5),
-        (None, 0.0),
-        ("not-a-number", 0.0),
-        (-0.2, 0.0),
-        (1.5, 1.0),
-        (float("nan"), 0.0),
-        (float("inf"), 0.0),
+        (None, None),
+        ("not-a-number", None),
+        (-0.2, None),
+        (1.5, None),
+        (float("nan"), None),
+        (float("inf"), None),
     ],
 )
-def test_parse_confidence_is_clamped(raw, expected):
-    assert ReactionPredictor._parse_confidence(raw) == pytest.approx(expected)
+def test_parse_confidence_preserves_only_genuine_values(raw, expected):
+    parsed = ReactionPredictor._parse_confidence(raw)
+    if expected is None:
+        assert parsed is None
+    else:
+        assert parsed == pytest.approx(expected)
 
 
 def test_postprocess_returns_standard_shape(predictor: ReactionPredictor):
@@ -99,6 +132,70 @@ def test_postprocess_returns_standard_shape(predictor: ReactionPredictor):
     assert result["mechanism"] == "SN2"
     assert result["prediction_metadata"]["conditions_provided"] is True
     assert result["prediction_metadata"]["used_external_context"] is False
+    predictor.close()
+
+
+def test_postprocess_keeps_missing_confidence_unknown(predictor: ReactionPredictor):
+    result = predictor.postprocess({"prediction": "N#CCC"})
+
+    assert result["confidence"] is None
+    predictor.close()
+
+
+def _mock_response(payload):
+    response = Mock()
+    response.raise_for_status.return_value = None
+    response.json.return_value = payload
+    return response
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"success": True},
+        {"success": True, "prediction": ""},
+        {"success": True, "prediction": 123},
+        {"success": False},
+        {"prediction": "CC=O"},
+    ],
+)
+def test_malformed_model_success_payload_is_rejected(
+    predictor: ReactionPredictor, payload
+):
+    predictor.session = Mock()
+    predictor.session.post.return_value = _mock_response(payload)
+
+    with pytest.raises(PredictionAPIError, match="Prediction"):
+        predictor.call_model({"reactants": "CCO"})
+
+    predictor.close()
+
+
+def test_invalid_model_json_is_rejected(predictor: ReactionPredictor):
+    response = Mock()
+    response.raise_for_status.return_value = None
+    response.json.side_effect = ValueError("not json")
+    predictor.session = Mock()
+    predictor.session.post.return_value = response
+
+    with pytest.raises(PredictionAPIError, match="invalid JSON"):
+        predictor.call_model({"reactants": "CCO"})
+
+    predictor.close()
+
+
+def test_http_error_is_mapped_to_domain_error(predictor: ReactionPredictor):
+    response = Mock()
+    response.status_code = 502
+    response.raise_for_status.side_effect = requests.HTTPError(
+        "bad gateway", response=response
+    )
+    predictor.session = Mock()
+    predictor.session.post.return_value = response
+
+    with pytest.raises(PredictionAPIError, match="HTTP 502"):
+        predictor.call_model({"reactants": "CCO"})
+
     predictor.close()
 
 
@@ -123,8 +220,10 @@ def test_connection_error_is_mapped_to_domain_error(predictor: ReactionPredictor
 
 
 def test_health_check_returns_false_when_unreachable(predictor: ReactionPredictor):
-    predictor.session = Mock()
-    predictor.session.get.side_effect = requests.ConnectionError("offline")
+    predictor.health_session = Mock()
+    predictor.health_session.get.side_effect = requests.ConnectionError(
+        "offline"
+    )
 
     assert predictor.check_health() is False
     predictor.close()
@@ -132,6 +231,10 @@ def test_health_check_returns_false_when_unreachable(predictor: ReactionPredicto
 
 def test_missing_endpoint_is_rejected(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("MODEL_ENDPOINT", raising=False)
+    monkeypatch.setattr(
+        "tools.prediction.Rxn_predict_tool.get_settings",
+        lambda: SimpleNamespace(model_endpoint=""),
+    )
 
     with pytest.raises(ValueError, match="MODEL_ENDPOINT"):
         ReactionPredictor({"canonical_smiles": "CCO", "mechanism": "SN2"})
