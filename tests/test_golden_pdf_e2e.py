@@ -150,7 +150,6 @@ def golden(api_client):
 
 
 def test_golden_dataset_is_source_grounded_and_rdkit_valid():
-    import rdkit
     from rdkit import Chem
     from rdkit.Chem import Descriptors, rdMolDescriptors
 
@@ -168,7 +167,11 @@ def test_golden_dataset_is_source_grounded_and_rdkit_valid():
     assert metadata["counts"]["reactions"] == len(reactions) == 15
     assert metadata["counts"]["qa"] == len(qa) == 30
     assert 20 <= len(qa) <= 30
-    assert rdkit.__version__ == metadata["extraction"]["rdkit_version"]
+    # The dataset records the RDKit version used at extraction time. CI may
+    # install a newer release, so validate behavior below rather than pinning
+    # the environment to that exact version.
+    assert isinstance(metadata["extraction"]["rdkit_version"], str)
+    assert metadata["extraction"]["rdkit_version"].strip()
 
     reaction_ids = [record["reaction_id"] for record in reactions]
     assert len(reaction_ids) == len(set(reaction_ids))
