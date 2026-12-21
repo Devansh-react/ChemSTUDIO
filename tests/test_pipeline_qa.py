@@ -80,6 +80,7 @@ def test_preview_contains_exact_predictor_context(has_pdf: bool, conditions: dic
         ("low_confidence_first_attempt", {"confidence": 0.49}, True, "predictor", "Low confidence"),
         ("low_confidence_second_attempt", {"confidence": 0.10, "retry_count": {"predictor": 2, "retriever": 0, "verifier": 0, "workflow": 2}}, True, "predictor", "Low confidence"),
         ("low_confidence_exhausted", {"confidence": 0.10, "retry_count": {"predictor": 3, "retriever": 0, "verifier": 0, "workflow": 3}}, False, "none", "All validations"),
+        ("confidence_unavailable", {"confidence": None}, False, "none", "All validations"),
         ("invalid_product", {"validation_results": {"product_validation": False}}, True, "predictor", "Product validation failed"),
         ("invalid_context", {"validation_results": {"retrieved_context_validation": False}}, True, "retriever", "Retrieved context validation failed"),
         ("workflow_limit", {"retry_count": {"predictor": 0, "retriever": 0, "verifier": 0, "workflow": 5}}, False, "none", "Maximum workflow"),
@@ -100,6 +101,7 @@ def test_retry_policy_matrix(name, state_update, retry, target, reason_part):
     ("name", "confidence", "predictor_retries", "expects_review"),
     [
         ("confident_prediction", 0.90, 0, False),
+        ("confidence_unavailable", None, 3, False),
         ("low_confidence_before_exhaustion", 0.20, 2, False),
         ("low_confidence_after_exhaustion", 0.20, 3, True),
     ],

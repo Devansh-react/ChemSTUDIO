@@ -23,7 +23,7 @@ def build_pre_payload(state:State):
 
 def build_post_payload(state:State):
     predictions = state.get("prediction","")
-    confidence_retrived = state.get("confidence",0.0)
+    confidence_retrived = state.get("confidence")
     mechanism_retrived = state.get("mechanism","")
     prediction_metadata = state.get("prediction_metadata",{})
     validation_results = state.get("validation_results",{})

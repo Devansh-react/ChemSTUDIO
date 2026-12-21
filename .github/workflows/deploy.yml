@@ -1,0 +1,397 @@
+name: Deploy
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target GitHub Environment (main branch only)"
+        required: true
+        default: staging
+        type: choice
+        options:
+          - staging
+          - production
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.ref }}-${{ (github.event_name == 'workflow_dispatch' && inputs.environment) || 'production' }}
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    name: Authorize Deployment
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      environment: ${{ steps.target.outputs.environment }}
+
+    steps:
+      - name: Validate target branch and environment
+        id: target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_ENVIRONMENT: ${{ (github.event_name == 'workflow_dispatch' && inputs.environment) || 'production' }}
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Deployments are only allowed from refs/heads/main (got ${GITHUB_REF})."
+            exit 1
+          fi
+          case "${TARGET_ENVIRONMENT}" in
+            staging|production) ;;
+            *)
+              echo "::error::Unsupported deployment environment: ${TARGET_ENVIRONMENT}"
+              exit 1
+              ;;
+          esac
+          if [ "${EVENT_NAME}" = "push" ] && [ "${TARGET_ENVIRONMENT}" != "production" ]; then
+            echo "::error::Pushes to main deploy to production; use workflow_dispatch for staging."
+            exit 1
+          fi
+          echo "environment=${TARGET_ENVIRONMENT}" >> "${GITHUB_OUTPUT}"
+          echo "Authorized deployment to ${TARGET_ENVIRONMENT} from ${GITHUB_REF} at ${GITHUB_SHA}"
+
+  test:
+    name: Tests
+    needs: authorize
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg15
+        env:
+          POSTGRES_USER: chemstudio
+          POSTGRES_PASSWORD: chemstudio_dev
+          POSTGRES_DB: chem_process_studio_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U chemstudio -d chem_process_studio_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      DATABASE_URL: postgresql+psycopg://chemstudio:chemstudio_dev@localhost:5432/chem_process_studio_ci
+      TEST_DATABASE_URL: postgresql+psycopg://chemstudio:chemstudio_dev@localhost:5432/chem_process_studio_test
+      REDIS_TEST_URL: redis://127.0.0.1:6379/0
+      EMBEDDING_PROVIDER: deterministic
+      CLEANUP_WORKER_ENABLED: "false"
+      REQUIRE_LLM_API_KEYS: "0"
+      REACTION_T5V2_ENDPOINT: ""
+      MODEL_ENDPOINT: ""
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Verify PostgreSQL readiness, pgvector, and Redis
+        run: |
+          python - <<'PY'
+          import os
+
+          import psycopg
+          import redis
+          from sqlalchemy.engine import make_url
+
+          raw_test_url = os.environ["TEST_DATABASE_URL"]
+          test_url = make_url(raw_test_url)
+          database_name = test_url.database or ""
+          if not database_name.endswith("_test"):
+              raise SystemExit(
+                  "Refusing to run deployment tests against a database that does not end in _test"
+              )
+
+          admin_url = (
+              test_url.set(database="postgres")
+              .render_as_string(hide_password=False)
+              .replace("postgresql+psycopg://", "postgresql://", 1)
+          )
+          test_db_url = raw_test_url.replace(
+              "postgresql+psycopg://", "postgresql://", 1
+          )
+
+          with psycopg.connect(
+              admin_url, connect_timeout=10, autocommit=True
+          ) as connection:
+              exists = connection.execute(
+                  "SELECT 1 FROM pg_database WHERE datname = %s",
+                  (database_name,),
+              ).fetchone()
+              if not exists:
+                  connection.execute(f'CREATE DATABASE "{database_name}"')
+
+          with psycopg.connect(
+              test_db_url, connect_timeout=10, autocommit=True
+          ) as connection:
+              connection.execute("CREATE EXTENSION IF NOT EXISTS vector")
+              version = connection.execute(
+                  "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
+              ).fetchone()
+              if not version:
+                  raise SystemExit("pgvector extension is unavailable")
+              print(
+                  f"PostgreSQL ready: pgvector {version[0]} "
+                  f"enabled in {database_name}"
+              )
+
+          redis_client = redis.Redis.from_url(
+              os.environ["REDIS_TEST_URL"], socket_timeout=5
+          )
+          try:
+              if redis_client.ping() is not True:
+                  raise SystemExit("Redis ping failed")
+              print("Redis ready")
+          finally:
+              redis_client.close()
+          PY
+
+      - name: Verify migrations on a clean database
+        run: |
+          alembic upgrade head
+          alembic check
+
+      - name: Run test suite
+        run: |
+          python -m pytest tests database/test_database.py -q --ignore=tests/test_golden_pdf_e2e.py
+
+  build-and-push:
+    name: Build and Push Image
+    needs:
+      - authorize
+      - test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment:
+      name: ${{ needs.authorize.outputs.environment }}
+    outputs:
+      image: ${{ steps.export.outputs.image }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate registry configuration
+        env:
+          REGISTRY_HOST: ${{ vars.REGISTRY_HOST }}
+          IMAGE_NAME: ${{ vars.IMAGE_NAME }}
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+        run: |
+          missing=0
+          for name in REGISTRY_HOST IMAGE_NAME REGISTRY_USERNAME REGISTRY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing required registry configuration: ${name}"
+              missing=1
+            fi
+          done
+          if [ "${missing}" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Registry configuration validated for ${GITHUB_SHA}"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to container registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ vars.REGISTRY_HOST }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+
+      - name: Build and push SHA-tagged image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ vars.REGISTRY_HOST }}/${{ vars.IMAGE_NAME }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      - name: Export immutable image reference
+        id: export
+        env:
+          IMAGE_REF: ${{ vars.REGISTRY_HOST }}/${{ vars.IMAGE_NAME }}:${{ github.sha }}
+        run: |
+          echo "image=${IMAGE_REF}" >> "${GITHUB_OUTPUT}"
+          echo "Pushed immutable image ${IMAGE_REF}"
+
+  deploy:
+    name: Deploy and Verify
+    needs:
+      - authorize
+      - test
+      - build-and-push
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: ${{ needs.authorize.outputs.environment }}
+      url: ${{ vars.DEPLOY_HEALTH_URL }}
+
+    env:
+      TARGET_ENVIRONMENT: ${{ needs.authorize.outputs.environment }}
+      IMAGE_REF: ${{ needs.build-and-push.outputs.image }}
+      DEPLOY_HEALTH_URL: ${{ vars.DEPLOY_HEALTH_URL }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python for deployment hook and health checks
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate deployment target configuration
+        env:
+          DEPLOY_WEBHOOK_URL: ${{ vars.DEPLOY_WEBHOOK_URL }}
+          DEPLOY_WEBHOOK_TOKEN: ${{ secrets.DEPLOY_WEBHOOK_TOKEN }}
+        run: |
+          missing=0
+          for name in TARGET_ENVIRONMENT IMAGE_REF DEPLOY_HEALTH_URL DEPLOY_WEBHOOK_URL DEPLOY_WEBHOOK_TOKEN; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing required deployment configuration: ${name}"
+              missing=1
+            fi
+          done
+          case "${DEPLOY_HEALTH_URL}" in
+            http://*|https://*) ;;
+            *) echo "::error::DEPLOY_HEALTH_URL must be an http(s) URL"; missing=1 ;;
+          esac
+          case "${DEPLOY_WEBHOOK_URL}" in
+            http://*|https://*) ;;
+            *) echo "::error::DEPLOY_WEBHOOK_URL must be an http(s) URL"; missing=1 ;;
+          esac
+          if [ "${missing}" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Deployment configuration validated for ${TARGET_ENVIRONMENT}"
+
+      - name: Trigger configured deployment webhook
+        env:
+          DEPLOY_WEBHOOK_URL: ${{ vars.DEPLOY_WEBHOOK_URL }}
+          DEPLOY_WEBHOOK_TOKEN: ${{ secrets.DEPLOY_WEBHOOK_TOKEN }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.request
+
+          payload = {
+              "image": os.environ["IMAGE_REF"],
+              "commit": os.environ.get("GITHUB_SHA", ""),
+              "environment": os.environ["TARGET_ENVIRONMENT"],
+          }
+          request = urllib.request.Request(
+              os.environ["DEPLOY_WEBHOOK_URL"],
+              data=json.dumps(payload).encode("utf-8"),
+              headers={
+                  "Content-Type": "application/json",
+                  "Accept": "application/json",
+                  "Authorization": f"Bearer {os.environ['DEPLOY_WEBHOOK_TOKEN']}",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(request, timeout=30) as response:
+              status = int(response.status)
+          if status < 200 or status >= 300:
+              raise SystemExit(f"Deployment webhook failed with HTTP {status}")
+          print(f"Deployment webhook accepted: HTTP {status}")
+          PY
+
+      - name: Run post-deployment health checks
+        id: health
+        env:
+          DEPLOY_HEALTH_URL: ${{ vars.DEPLOY_HEALTH_URL }}
+        run: |
+          python scripts/post_deploy_healthcheck.py \
+            --base-url "${DEPLOY_HEALTH_URL}" \
+            --attempts 8 \
+            --initial-delay 5 \
+            --max-delay 30 \
+            --backoff-factor 2 \
+            --timeout 10 \
+            --report deploy-health-report.json
+
+      - name: Capture deployment diagnostics on failure
+        if: failure()
+        env:
+          DEPLOY_HEALTH_URL: ${{ vars.DEPLOY_HEALTH_URL }}
+          DEPLOY_DIAGNOSTICS_URL: ${{ vars.DEPLOY_DIAGNOSTICS_URL }}
+          DEPLOY_DIAGNOSTICS_TOKEN: ${{ secrets.DEPLOY_DIAGNOSTICS_TOKEN }}
+        run: |
+          BASE_URL="${DEPLOY_HEALTH_URL%/}"
+          {
+            echo "Post-deployment diagnostics for ${TARGET_ENVIRONMENT} at ${GITHUB_SHA}"
+            for path in /health/live /health/db /health; do
+              echo "--- GET ${path} ---"
+              curl --silent --show-error --max-time 10 --write-out '\nHTTP %{http_code}\n' "${BASE_URL}${path}" || true
+            done
+            echo "--- health check report ---"
+            if [ -f deploy-health-report.json ]; then
+              cat deploy-health-report.json
+            fi
+            if [ -n "${DEPLOY_DIAGNOSTICS_URL:-}" ]; then
+              echo "--- platform diagnostics ---"
+              if [ -n "${DEPLOY_DIAGNOSTICS_TOKEN:-}" ]; then
+                curl --silent --show-error --max-time 15 \
+                  --header "Authorization: Bearer ${DEPLOY_DIAGNOSTICS_TOKEN}" \
+                  "${DEPLOY_DIAGNOSTICS_URL}" || true
+              else
+                curl --silent --show-error --max-time 15 "${DEPLOY_DIAGNOSTICS_URL}" || true
+              fi
+            else
+              echo "DEPLOY_DIAGNOSTICS_URL is not configured; inspect target platform logs."
+            fi
+          } > deploy-diagnostics.log 2>&1
+          cat deploy-diagnostics.log
+
+      - name: Upload deployment health report and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-health-${{ needs.authorize.outputs.environment }}-${{ github.sha }}
+          path: |
+            deploy-health-report.json
+            deploy-diagnostics.log
+          if-no-files-found: ignore
+
+      - name: Report deployment success
+        if: success()
+        run: |
+          echo "Deployment to ${TARGET_ENVIRONMENT} succeeded for ${GITHUB_SHA}."
+          echo "Image: ${IMAGE_REF}"
+
+      - name: Report deployment failure
+        if: failure()
+        run: |
+          echo "::error::Deployment to ${TARGET_ENVIRONMENT} failed for ${GITHUB_SHA}. Inspect the deploy-health-${TARGET_ENVIRONMENT}-${GITHUB_SHA} artifact and follow the rollback procedure in docs/CI_CD_SETUP.md."
+          exit 1

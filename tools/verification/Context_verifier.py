@@ -1,7 +1,7 @@
 from utils.llm import call_llm
-from typing import List, Dict
+from typing import List, Dict, Optional
 
-def verify_prediction_with_context(prediction_mechanism: str, retrived_context: List[Dict], confidence: float = 0.0):
+def verify_prediction_with_context(prediction_mechanism: str, retrived_context: List[Dict], confidence: Optional[float] = None):
     if not prediction_mechanism or not retrived_context:
         return 0.0
     prompt = f"""
@@ -14,13 +14,13 @@ def verify_prediction_with_context(prediction_mechanism: str, retrived_context: 
     {retrived_context}
 
     Model Confidence Score:
-    {confidence}
+    {confidence if confidence is not None else "Not provided"}
 
     Task:
     Re-evaluate the prediction by considering:
 
     1. Whether the mechanism is supported by the retrieved literature.
-    2. Whether the model confidence score appears reasonable.
+    2. If a model confidence score is provided, whether it appears reasonable.
     3. Whether the literature and confidence score are consistent with each other.
 
     Assign a final confidence score between 0.0 and 1.0:

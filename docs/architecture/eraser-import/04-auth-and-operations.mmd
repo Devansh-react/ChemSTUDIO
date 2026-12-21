@@ -1,0 +1,34 @@
+flowchart LR
+    User["User / client"] --> Register["POST /auth/register"]
+    User --> Login["POST /auth/login"]
+    Register --> CreateUser["Argon2 password hash + user + initial scoped API key"]
+    Login --> Lockout["Login lockout check"]
+    Lockout --> VerifyPwd["Verify password; clear or record failure"]
+    VerifyPwd --> NewKey["Issue session API key"]
+    User --> KeyOps["/auth/api-keys, /auth/me, logout, account deletion"]
+
+    Request["Protected request with X-API-Key"] --> KeyAuth["Hash key lookup + active user/key checks"]
+    KeyAuth --> Scope{"Required scope?"}
+    Scope -->|missing / invalid| Reject["401 / 403"]
+    Scope -->|valid| Route["Predict / document operation"]
+
+    Login --> Limiter["Shared rate-limit store"]
+    Route --> Limiter
+    Limiter --> Redis["Redis sliding windows when configured"]
+    Limiter -. no URL or configured fallback .-> Local["Per-process memory fallback"]
+    Redis -. unavailable and failure mode=closed .-> FailClosed["503"]
+
+    subgraph Lifecycle["FastAPI lifespan"]
+        Startup["Configure logging + validate provider configuration"] --> WorkerStart{"cleanup worker enabled?"}
+        WorkerStart -->|yes| Worker["Start CleanupWorker"]
+        WorkerStart -->|no| API["Serve API"]
+        Worker --> API
+        API --> Shutdown["Stop worker + close rate-limit store"]
+    end
+
+    Probes["/health/live, /health, /health/db,<br/>/health/worker, /health/embedding,<br/>/health/storage, /health/rate-limit,<br/>/health/metrics"] --> Check["Dependency health + process metrics"]
+    Check --> DB["PostgreSQL / pgvector"]
+    Check --> Model["Remote prediction model"]
+    Check --> Embed["Embedding provider"]
+    Check --> Storage["User upload storage"]
+    Check --> Redis

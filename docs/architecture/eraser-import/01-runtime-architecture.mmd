@@ -1,0 +1,77 @@
+flowchart LR
+    Client["Streamlit UI or REST client"] -->|HTTP + X-API-Key| ASGI["FastAPI application"]
+
+    subgraph Edge["Request boundary"]
+        ASGI --> Context["Request ID, access log, API metrics"]
+        Context --> Timeout["Request timeout"]
+        Timeout --> CORS["CORS"]
+        CORS --> Dispatch{"Route"}
+    end
+
+    Dispatch --> AuthAPI["/auth/*"]
+    Dispatch --> DocAPI["/documents/*"]
+    Dispatch --> PredictAPI["POST /predict"]
+    Dispatch --> HealthAPI["/health/*"]
+
+    AuthAPI --> Auth["API-key auth, scopes, account and key lifecycle"]
+    DocAPI --> DocFlow["Upload, list, inspect, chunks, reindex, delete"]
+    PredictAPI --> PredictGuard["Auth scope + rate limit + document authorization"]
+    PredictGuard --> State["ReactionState"]
+    State --> Supervisor["SupervisorAgent"]
+
+    subgraph Graph["LangGraph orchestration"]
+        Supervisor --> Planner["Intent planner / router"]
+        Planner --> Registry["AGENT_REGISTRY"]
+        Registry --> WrappedNodes["Agent node + middleware wrapper"]
+        WrappedNodes --> Middleware["Per-agent middleware: tool_limit before validator/retriever;<br/>model_limit before predictor/explainer;<br/>retry + post_review after verifier"]
+        Middleware --> Validator["validator"]
+        Middleware --> Retriever["retriever"]
+        Middleware --> PreReview["pre_review"]
+        Middleware --> Predictor["predictor"]
+        Middleware --> Verifier["verifier"]
+        Middleware --> Explainer["explainer"]
+        WrappedNodes -. registry entry, not in standard plan .-> HumanReview["human_review"]
+        Validator --> Supervisor
+        Retriever --> Supervisor
+        PreReview --> Supervisor
+        Predictor --> Supervisor
+        Verifier --> Supervisor
+        Explainer --> Supervisor
+    end
+
+    Middleware -. current tool/model limits return allowed=true .-> LimitNote["No active token/call cap in these middleware functions"]
+    PreReview --> ReviewHelper["human_review_agent interrupt helper"]
+    Validator --> RDKit["RDKit validation / canonicalization"]
+    Retriever --> Retrieval["Hybrid retrieval"]
+    Retrieval --> Dense["pgvector cosine search"]
+    Retrieval --> Sparse["PostgreSQL full-text search"]
+    Dense --> RRF["Reciprocal-rank fusion"]
+    Sparse --> RRF
+    RRF --> Reranker["Cross-encoder reranker"]
+    Predictor --> ModelAPI["ReactionPredictor + reagent_resolver"]
+    ModelAPI --> RemoteModel["Configured MODEL_ENDPOINT /predict"]
+    Predictor -. rejected remote product or fallback path .-> LLM["Configured LLM"]
+    Verifier --> ChemCheck["RDKit product + reaction checks"]
+    Verifier --> ContextCheck["Context verifier"]
+    Verifier --> MechanismCheck["Mechanism verifier"]
+    Explainer --> LLM
+
+    Auth --> Postgres[("PostgreSQL + pgvector<br/>users / api_keys / documents / pages / chunks / embeddings / manifests<br/>cleanup_jobs / workflow_runs / workflow_steps / predictions / audit_logs")]
+    DocFlow --> Ingestion["PDF ingestion / versioned indexing"]
+    Ingestion --> Postgres
+    Retrieval --> Postgres
+    Supervisor --> RunStore["Workflow runs, steps, predictions"]
+    RunStore --> Postgres
+
+    AuthAPI --> RateLimit["Rate-limit store"]
+    DocAPI --> RateLimit
+    PredictAPI --> RateLimit
+    RateLimit --> Redis[("Redis, when configured")]
+    RateLimit -. no Redis configured or fallback mode .-> MemoryLimit["In-process memory limiter"]
+
+    HealthAPI --> HealthChecks["DB, model, worker, embedding, storage, limiter, metrics"]
+    ASGI -. lifespan starts/stops .-> Worker["CleanupWorker"]
+    Worker --> CleanupService["Claim due jobs, lease, retry, cleanup"]
+    CleanupService --> Postgres
+    CleanupService --> Files["User-scoped PDF storage"]
+    PredictAPI --> Response["PredictionResponse + warnings + metadata"]

@@ -81,9 +81,16 @@ class ReactionState(TypedDict):
     # Whether one or more uploaded PDFs were successfully ingested
     pdf_ingested: Optional[bool]
 
-    # Stable checksum-based IDs of successfully ingested PDFs.
-    # Used later to restrict retrieval to the current user's documents.
+    # Authenticated owner. Always derived from the API principal, never from
+    # client-supplied input.
+    user_id: Optional[str]
+
+    # Stable checksum-based IDs retained for response compatibility.
     document_ids: List[str]
+
+    # Database UUIDs of verified, active, user-owned documents. These are the
+    # only IDs passed into pgvector retrieval.
+    retrieval_document_ids: List[str]
 
     # Detailed result for every PDF ingestion attempt.
     # Includes chunks created, Chroma/BM25 counts, or an error message.
@@ -112,6 +119,12 @@ class ReactionState(TypedDict):
 
     # Additional prediction metadata
     prediction_metadata: Optional[
+        Dict[str, Any]
+    ]
+
+    # Sanitized internal failure details for the remote model or LLM
+    # fallback. Never returned directly to API clients.
+    prediction_failure: Optional[
         Dict[str, Any]
     ]
 
