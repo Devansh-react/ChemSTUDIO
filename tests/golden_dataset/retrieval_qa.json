@@ -1,0 +1,468 @@
+[
+  {
+    "question_id": "QA_001",
+    "question": "What is the main objective of the paper?",
+    "expected_answer": "To design, synthesize, study in silico, and evaluate the antiviral activity of new dimethylxanthine derivatives targeting SARS-CoV-2 Mpro and RdRp.",
+    "source_page": 1,
+    "source_section": "Abstract",
+    "source_passage": "The designed pathways involved rationalized hybridization with large sulfonamide moieties and a carboxamide fragment for the synthesis of ten new dimethylxanthine derivatives.",
+    "expected_keywords": [
+      "dimethylxanthine",
+      "SARS-CoV-2",
+      "Mpro",
+      "RdRp",
+      "antiviral"
+    ],
+    "difficulty": "easy"
+  },
+  {
+    "question_id": "QA_002",
+    "question": "Which two SARS-CoV-2 protein targets were selected for the design?",
+    "expected_answer": "The main protease (Mpro) and the RNA-dependent RNA polymerase (RdRp).",
+    "source_page": 1,
+    "source_section": "Abstract",
+    "source_passage": "the characteristic pharmacophoric featuresthat are required for the inhibition of M proand RNA-dependent RNA polymerase (RdRp) of SARS-CoV-2",
+    "expected_keywords": [
+      "Mpro",
+      "RdRp"
+    ],
+    "difficulty": "easy"
+  },
+  {
+    "question_id": "QA_003",
+    "question": "What type of genome does SARS-CoV-2 have, and approximately how large is it?",
+    "expected_answer": "A single-stranded, positive-sense RNA genome of approximately 29.9 kb.",
+    "source_page": 1,
+    "source_section": "1. Introduction",
+    "source_passage": "SARS-CoV-2 has a single-stranded positive-sense RNA (ssRNA) genome of approximately 29.9 kb length",
+    "expected_keywords": [
+      "single-stranded",
+      "positive-sense",
+      "RNA",
+      "29.9 kb"
+    ],
+    "difficulty": "easy"
+  },
+  {
+    "question_id": "QA_004",
+    "question": "What is the role of the RNA-dependent RNA polymerase (RdRp) in the SARS-CoV-2 replication complex?",
+    "expected_answer": "RdRp is one of the main components of the replication-transcription complex (RTC) and sequentially creates the machinery needed for RNA synthesis and replication of SARS-CoV-2.",
+    "source_page": 2,
+    "source_section": "1. Introduction",
+    "source_passage": "The RNA-dependent RNA polymerase (RdRp) is one of the main RTCs, which sequentially creates the machinery needed for RNA synthesis and replication of SARS-CoV-2.",
+    "expected_keywords": [
+      "RdRp",
+      "RTC",
+      "RNA synthesis",
+      "replication"
+    ],
+    "difficulty": "medium"
+  },
+  {
+    "question_id": "QA_005",
+    "question": "How many amino acids does the SARS-CoV-2 Mpro comprise, and which catalytic dyad does it use?",
+    "expected_answer": "Mpro comprises 306 amino acids and uses a CYS-HIS catalytic dyad.",
+    "source_page": 2,
+    "source_section": "1. Introduction",
+    "source_passage": "Mproof SARS-CoV-2 comprises 306 amino acids and has three domains.",
+    "expected_keywords": [
+      "306 amino acids",
+      "CYS-HIS",
+      "catalytic dyad"
+    ],
+    "difficulty": "medium"
+  },
+  {
+    "question_id": "QA_006",
+    "question": "Which three compounds were selected for in vitro antiviral evaluation against SARS-CoV-2?",
+    "expected_answer": "Compounds 5, 9a, and 19.",
+    "source_page": 1,
+    "source_section": "Abstract",
+    "source_passage": "compounds that were evaluated in vitro to estimate their antiviral activity against SARS-CoV-2 (compounds 5,9aand 19",
+    "expected_keywords": [
+      "5",
+      "9a",
+      "19"
+    ],
+    "difficulty": "easy"
+  },
+  {
+    "question_id": "QA_007",
+    "question": "What IC50 values against NRC-03-nhCoV were reported for compounds 5, 9a, and 19?",
+    "expected_answer": "Compound 5: 38.39 μM; compound 9a: 8.86 μM; compound 19: 16.01 μM.",
+    "source_page": 12,
+    "source_section": "3.3.1. Antiviral activity evaluation",
+    "source_passage": "compounds 9aand 19showed promising antiviral activity; IC 50= 8.86 and 16.01 μM",
+    "expected_keywords": [
+      "38.39",
+      "8.86",
+      "16.01",
+      "NRC-03-nhCoV"
+    ],
+    "difficulty": "medium"
+  },
+  {
+    "question_id": "QA_008",
+    "question": "Which compound had the highest selectivity index in the antiviral assay, and what was its value?",
+    "expected_answer": "Compound 9a had the highest selectivity index, approximately 129.",
+    "source_page": 12,
+    "source_section": "3.3.1. Antiviral activity evaluation",
+    "source_passage": "with approximate selectivity indices of 129 and 127, respectively",
+    "expected_keywords": [
+      "9a",
+      "selectivity index",
+      "129"
+    ],
+    "difficulty": "medium"
+  },
+  {
+    "question_id": "QA_009",
+    "question": "What were the Mpro and RdRp IC50 values of compound 9a?",
+    "expected_answer": "Mpro IC50 = 8.06 ± 0.34 μM; RdRp IC50 = 3.22 ± 0.12 μM.",
+    "source_page": 14,
+    "source_section": "Table 4 / 3.3.2. SARS-CoV-2 Mpro and RdRp inhibitory screening",
+    "source_passage": "9a 8.06 ± 0.34 3.22 ± 0.12",
+    "expected_keywords": [
+      "8.06",
+      "3.22",
+      "Mpro",
+      "RdRp"
+    ],
+    "difficulty": "medium"
+  },
+  {
+    "question_id": "QA_010",
+    "question": "Which reference inhibitors were used in the Mpro and RdRp enzymatic assays?",
+    "expected_answer": "GC376 was used as the Mpro reference, and remdesivir was used as the RdRp reference.",
+    "source_page": 14,
+    "source_section": "3.3.2. SARS-CoV-2 Mpro and RdRp inhibitory screening",
+    "source_passage": "M proinhibitor GC376 (ref. 71) was utilized as a reference standard.",
+    "expected_keywords": [
+      "GC376",
+      "remdesivir"
+    ],
+    "difficulty": "easy"
+  },
+  {
+    "question_id": "QA_011",
+    "question": "Which assay formats were used to measure Mpro and RdRp inhibition?",
+    "expected_answer": "Mpro inhibition was measured with a continuous fluorescence resonance energy transfer (FRET) assay; RdRp inhibition was measured with a time-resolved fluorescence resonance energy transfer (TR-FRET) assay.",
+    "source_page": 14,
+    "source_section": "3.3.2. SARS-CoV-2 Mpro and RdRp inhibitory screening",
+    "source_passage": "using the continuous fluorescence resonance energy transfer (FRET) assay",
+    "expected_keywords": [
+      "FRET",
+      "TR-FRET",
+      "Mpro",
+      "RdRp"
+    ],
+    "difficulty": "medium"
+  },
+  {
+    "question_id": "QA_012",
+    "question": "What docking scores did compound 9a achieve against Mpro and RdRp?",
+    "expected_answer": "Compound 9a scored -17.52 kcal mol-1 against Mpro and -13.72 kcal mol-1 against RdRp.",
+    "source_page": 7,
+    "source_section": "3.2.1. Molecular docking",
+    "source_passage": "Compounds 5,9a,9band 19achieved the highest docking scores; −15.90, −17.52, −16.50 and −16.57 kcal mol−1",
+    "expected_keywords": [
+      "-17.52",
+      "-13.72",
+      "Mpro",
+      "RdRp"
+    ],
+    "difficulty": "medium"
+  },
+  {
+    "question_id": "QA_013",
+    "question": "Which Mpro residues form hydrogen bonds with compound 9a?",
+    "expected_answer": "THR25, HIS41, THR45, SER46, MET49, SER144, and CYS145.",
+    "source_page": 7,
+    "source_section": "3.2.1.1. SARS-CoV-2 Mpro",
+    "source_passage": "compound9aengaged in hydrogen bond interactions with residues THR25, HIS41, THR45, SER46, MET49, SER144 and CYS145.",
+    "expected_keywords": [
+      "THR25",
+      "HIS41",
+      "THR45",
+      "SER46",
+      "MET49",
+      "SER144",
+      "CYS145"
+    ],
+    "difficulty": "hard"
+  },
+  {
+    "question_id": "QA_014",
+    "question": "Which RdRp residues interact with the 3,7-dimethylxanthine ring of compound 9a through hydrogen bonds?",
+    "expected_answer": "ARG555, VAL557, THR680, and SER682.",
+    "source_page": 7,
+    "source_section": "3.2.1.2. SARS-CoV-2 RdRp",
+    "source_passage": "The 3,7-dimethylxanthine ring of compound 9arevealed hydrogen bond interactions with ARG555, VAL557, THR680 and SER682.",
+    "expected_keywords": [
+      "ARG555",
+      "VAL557",
+      "THR680",
+      "SER682"
+    ],
+    "difficulty": "hard"
+  },
+  {
+    "question_id": "QA_015",
+    "question": "What MM-PBSA binding free energies were calculated for compound 9a with Mpro and RdRp?",
+    "expected_answer": "Mpro-9a: -89.0 ± 1.1 kcal mol-1; RdRp-9a: -84.6 ± 0.8 kcal mol-1.",
+    "source_page": 11,
+    "source_section": "Table 1 / 3.2.3. Binding free energy calculations",
+    "source_passage": "Mpro-9a −89.0 ± 1.1 −38.2 ± 1.0 −64.5 ± 1.6",
+    "expected_keywords": [
+      "-89.0",
+      "-84.6",
+      "MM-PBSA"
+    ],
+    "difficulty": "hard"
+  },
+  {
+    "question_id": "QA_016",
+    "question": "What RMSD and RMSF values did compound 9a achieve in the RdRp molecular dynamics simulation?",
+    "expected_answer": "Compound 9a achieved the least RMSD and RMSF values in the RdRp simulation: 1.8 Å and 1.9 Å, respectively.",
+    "source_page": 11,
+    "source_section": "3.2.2.2. RMSD and RMSF analysis of RdRp MDS",
+    "source_passage": "compound 9awas able to produce the least RMSD and RMSF values (1.8 and 1.9 Å, respectively).",
+    "expected_keywords": [
+      "1.8",
+      "1.9",
+      "RMSD",
+      "RMSF",
+      "RdRp"
+    ],
+    "difficulty": "medium"
+  },
+  {
+    "question_id": "QA_017",
+    "question": "How did compound 9a affect the RMSD of Mpro compared with free Mpro?",
+    "expected_answer": "Compound 9a lowered Mpro RMSD to less than 1.7 Å (some conformations below 1 Å, a few near 1.9 Å), whereas free Mpro had RMSD around 4 Å with some conformations above 5 Å.",
+    "source_page": 11,
+    "source_section": "3.2.2.1. RMSD and RMSF analysis of Mpro MDS",
+    "source_passage": "Compound 9alowered the dynamicity of the M proenzyme to RMSD less than 1.7 Å",
+    "expected_keywords": [
+      "1.7",
+      "4 Å",
+      "Mpro",
+      "RMSD"
+    ],
+    "difficulty": "hard"
+  },
+  {
+    "question_id": "QA_018",
+    "question": "How was compound 3 synthesized?",
+    "expected_answer": "Theophylline 1 was alkylated at N7 with N-(2-chloroethyl)benzamide (2) using K2CO3 and KI in DMF at 80-100 °C for 8 h, giving compound 3 in 46% yield.",
+    "source_page": 15,
+    "source_section": "5.1.1. Synthesis of compound 3",
+    "source_passage": "A mixture of theophylline 1(0.50 g, 2.77 mmol) and potassium carbonate (6.93 mmol) in DMF (7 ml) was stirred at 100 °C for 2 h.",
+    "expected_keywords": [
+      "theophylline",
+      "K2CO3",
+      "KI",
+      "DMF",
+      "80-100",
+      "46%"
+    ],
+    "difficulty": "medium"
+  },
+  {
+    "question_id": "QA_019",
+    "question": "How was compound 5 synthesized?",
+    "expected_answer": "Theophylline 1 was alkylated at N7 with 4 using NaH and KI in DMF at 80-100 °C for 12 h, giving compound 5 in 48% yield.",
+    "source_page": 15,
+    "source_section": "5.1.2. Synthesis of compound 5",
+    "source_passage": "A mixture of theophylline 1(0.5 g, 2.77 mmol) and sodium hydride (0.22 g, 9.16 mmol) in DMF(7 ml) was stirred at 100 °C for 2 h.",
+    "expected_keywords": [
+      "theophylline",
+      "NaH",
+      "KI",
+      "DMF",
+      "12 h",
+      "48%"
+    ],
+    "difficulty": "medium"
+  },
+  {
+    "question_id": "QA_020",
+    "question": "How was 8-bromotheophylline (compound 6) prepared?",
+    "expected_answer": "By bromination of theophylline at C-8 using Br2, NaOAc, and HOAc at room temperature for 25 h. The paper cites ref. 54 for the procedure and does not reproduce it.",
+    "source_page": 4,
+    "source_section": "Scheme 1",
+    "source_passage": "and (c) Br 2, NaOAc, HOAc, r.t., 25 h.",
+    "expected_keywords": [
+      "Br2",
+      "NaOAc",
+      "HOAc",
+      "25 h",
+      "C-8"
+    ],
+    "difficulty": "easy"
+  },
+  {
+    "question_id": "QA_021",
+    "question": "How were compounds 9a and 9b synthesized?",
+    "expected_answer": "Theobromine 7 was N1-alkylated with 8 (for 9a) or 4 (for 9b) using K2CO3 (9a) or NaH (9b), KI, and DMF at 80-100 °C for 16-18 h; yields were 74% for 9a and 27% for 9b.",
+    "source_page": 5,
+    "source_section": "Scheme 2 / 5.1.3. General procedure for compounds 9a,b",
+    "source_passage": "Scheme 2 Synthesis of compounds 9a,b; reagents and conditions: (a) K 2CO 3(9a,n= 1) or NaH ( 9b,n= 2), KI, DMF, 80 –100 °C, 16–18 h.",
+    "expected_keywords": [
+      "theobromine",
+      "K2CO3",
+      "NaH",
+      "KI",
+      "16-18 h",
+      "74%",
+      "27%"
+    ],
+    "difficulty": "hard"
+  },
+  {
+    "question_id": "QA_022",
+    "question": "How was compound 12a synthesized, and what type of reaction is involved?",
+    "expected_answer": "Compound 11a was treated with 2-chloroethylamine hydrochloride and K2CO3 in DMF at 90 °C for 9 h, giving 12a by aromatic nucleophilic substitution at C-8; yield 17%.",
+    "source_page": 16,
+    "source_section": "5.1.4. Synthesis of compound 12a",
+    "source_passage": "A mixture of 11a (0.25 g, 0.64 mmol), 2-chloroethylamine hydrochloride (0.37 g, 3.19 mmol) and potassium carbonate (0.44 g, 3.19 mmol) in DMF (5 ml) wasstirred at 90 °C for 9 h.",
+    "expected_keywords": [
+      "11a",
+      "2-chloroethylamine",
+      "K2CO3",
+      "90 °C",
+      "9 h",
+      "17%"
+    ],
+    "difficulty": "medium"
+  },
+  {
+    "question_id": "QA_023",
+    "question": "How was compound 15a synthesized?",
+    "expected_answer": "Compound 14 was treated with aniline and NaOAc in glacial acetic acid/DMF (2:1) at 80 °C for 12 h, giving 15a in 71% yield by aromatic nucleophilic substitution.",
+    "source_page": 16,
+    "source_section": "5.1.7. General procedure for C-8-substituted theophylline derivatives",
+    "source_passage": "Aniline or 4-fluoroaniline (5.49 mmol) was added to a mixture of 14 (0.41 g, 1.02 mmol) and DMF (1 ml) in glacial acetic acid (7ml). The reaction mixture was stirred at 80 °C for 30 minutes",
+    "expected_keywords": [
+      "14",
+      "aniline",
+      "NaOAc",
+      "HOAc",
+      "80 °C",
+      "71%"
+    ],
+    "difficulty": "medium"
+  },
+  {
+    "question_id": "QA_024",
+    "question": "How was compound 19 synthesized, and what is its ring system?",
+    "expected_answer": "Compound 6 was treated with 16 and NaH in DMF at 110 °C for 15 h; in situ cyclization and keto-enol tautomerization gave the tricyclic pyrimido[2,1-f]purine 19 in 40% yield.",
+    "source_page": 17,
+    "source_section": "5.1.8. Synthesis of compound 19",
+    "source_passage": "A mixture of 8-bromotheophylline 6(0.5 g, 1.93 mmol) and sodium hydride (0.139 g, 5.79 mmol) in DMF (7 ml) was stirred at 100 °C for 2 h.",
+    "expected_keywords": [
+      "6",
+      "16",
+      "NaH",
+      "110 °C",
+      "15 h",
+      "pyrimido",
+      "40%"
+    ],
+    "difficulty": "hard"
+  },
+  {
+    "question_id": "QA_025",
+    "question": "What mechanism is proposed for formation of compound 19?",
+    "expected_answer": "The N-amide of intermediate 17 undergoes intramolecular aromatic nucleophilic substitution of the C-8 bromide to give 18, followed by a keto-to-enol tautomeric shift to give 19.",
+    "source_page": 6,
+    "source_section": "3.1. Chemistry",
+    "source_passage": "The used basic conditions rendered N-amide of intermediate 17 to undergo intramolecular aromatic nucleophilic substitution of the C-8 bromo group in the same pot to give 18. The obtained cyclization was followed by a keto-to-enol tautomeric shift at C-8 of the tricyclic ringto give compound 19",
+    "expected_keywords": [
+      "intramolecular",
+      "aromatic nucleophilic substitution",
+      "keto-to-enol",
+      "19"
+    ],
+    "difficulty": "hard"
+  },
+  {
+    "question_id": "QA_026",
+    "question": "What cytotoxicity results were reported for compounds 5 and 9a in the NCI-60 panel?",
+    "expected_answer": "Both compounds showed non-significant cytotoxicity across all subpanels; the highest growth inhibition was 16.12% for 5 (HOP-62) and 17.55% for 9a (UO-31).",
+    "source_page": 14,
+    "source_section": "3.3.3. Cytotoxicity screening",
+    "source_passage": "Both compounds 5and 9ashowed non-significant cytotoxicity over all subpanels. The highest growth inhibition percent for compound 5is 16.12% (HOP-62 Non-Small Cell Lung Cancer) and for compound 9ais 17.55% (UO-31 Renal Cancer).",
+    "expected_keywords": [
+      "non-significant",
+      "16.12%",
+      "17.55%",
+      "NCI-60"
+    ],
+    "difficulty": "medium"
+  },
+  {
+    "question_id": "QA_027",
+    "question": "What toxicity classes and LD50 range were predicted for compounds 5, 9a, and 19?",
+    "expected_answer": "ProTox predicted class 3 for compound 5 and class 4 for compounds 9a and 19, with no toxic fragments and predicted LD50 values from 300 to 598 mg kg-1.",
+    "source_page": 14,
+    "source_section": "3.3.3. Cytotoxicity screening",
+    "source_passage": "compounds 5,9aand 19were predicted using the ProTox web server75to be in toxicity classes 3 (compound 5) and 4 (compounds 9aand 19), and have no toxic fragments. Their predicted LD 50values ranged from 300 to 598 mg kg−1.",
+    "expected_keywords": [
+      "ProTox",
+      "class 3",
+      "class 4",
+      "LD50",
+      "300",
+      "598"
+    ],
+    "difficulty": "medium"
+  },
+  {
+    "question_id": "QA_028",
+    "question": "What is the main conclusion regarding compound 9a?",
+    "expected_answer": "Compound 9a is a promising dual Mpro/RdRp inhibitor with good antiviral activity and low cytotoxicity, but further specificity evaluations are needed to confirm its protein targeting.",
+    "source_page": 14,
+    "source_section": "4. Conclusion",
+    "source_passage": "The current results encourage further additional specificity evaluations of the promising compounds for confirming their specificprotein targeting.",
+    "expected_keywords": [
+      "9a",
+      "dual",
+      "Mpro",
+      "RdRp",
+      "specificity"
+    ],
+    "difficulty": "medium"
+  },
+  {
+    "question_id": "QA_029",
+    "question": "Which structural modifications were used to design the dimethylxanthine derivatives?",
+    "expected_answer": "The purine scaffold was hybridized with large sulfonamide moieties and a carboxamide fragment, with N-alkylation, spacer modification, and side-chain rigidification/cyclization.",
+    "source_page": 1,
+    "source_section": "Abstract / 2. Rational design",
+    "source_passage": "The designed pathways involved rationalized hybridization with large sulfonamide moieties and a carboxamide fragment for the synthesis of ten new dimethylxanthine derivatives.",
+    "expected_keywords": [
+      "purine",
+      "sulfonamide",
+      "carboxamide",
+      "N-alkylation",
+      "cyclization"
+    ],
+    "difficulty": "medium"
+  },
+  {
+    "question_id": "QA_030",
+    "question": "What role does the sulfonamide moiety play in the designed compounds?",
+    "expected_answer": "The sulfonamide moiety permits additional hydrogen-bonding interactions at the Mpro and RdRp active sites and contributed to the improved binding of compounds such as 9a.",
+    "source_page": 7,
+    "source_section": "3.2.1.1. SARS-CoV-2 Mpro",
+    "source_passage": "The presence of sulfonamide moiety permits additional hydrogen bonding",
+    "expected_keywords": [
+      "sulfonamide",
+      "hydrogen bonding",
+      "Mpro",
+      "RdRp"
+    ],
+    "difficulty": "easy"
+  }
+]

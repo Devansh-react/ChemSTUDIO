@@ -47,30 +47,71 @@ def test_build_chunk_id_is_stable_and_content_sensitive():
     assert len(first) == 64
 
 
-def test_ingest_pdf_attaches_stable_chunk_identity(monkeypatch: pytest.MonkeyPatch):
-    captured: dict[str, list[Document]] = {}
+def test_build_chunk_id_ignores_the_saved_file_path():
+    metadata = {
+        "page": 0,
+        "chunk_index": 0,
+        "document_checksum": "a" * 64,
+        "source": r"C:\uploads\first\uuid-one.pdf",
+    }
+    second_metadata = {
+        **metadata,
+        "source": r"C:\uploads\second\uuid-two.pdf",
+    }
 
-    def fake_chroma(chunks):
-        captured["chroma"] = chunks
-        return {"received": len(chunks), "indexed": len(chunks), "skipped": 0}
+    first = build_chunk_id(
+        Document(page_content="SN2 reactions prefer DMF.", metadata=metadata)
+    )
+    second = build_chunk_id(
+        Document(page_content="SN2 reactions prefer DMF.", metadata=second_metadata)
+    )
+    different_document = build_chunk_id(
+        Document(
+            page_content="SN2 reactions prefer DMF.",
+            metadata={**metadata, "document_checksum": "b" * 64},
+        )
+    )
 
-    def fake_bm25(chunks):
-        captured["bm25"] = chunks
-        return {"received": len(chunks), "indexed": len(chunks), "skipped": 0}
+    assert first == second
+    assert first != different_document
 
-    monkeypatch.setattr(rag, "add_to_chroma", fake_chroma)
-    monkeypatch.setattr(rag, "add_to_bm25", fake_bm25)
 
-    result = rag.ingest_pdf(str(PDF_FIXTURE))
-    chunk = result["chunks"][0]
+def test_ingest_pdf_attaches_stable_chunk_identity():
+    first = rag.ingest_pdf(str(PDF_FIXTURE))
+    second = rag.ingest_pdf(str(PDF_FIXTURE))
+    chunk = first["chunks"][0]
 
-    assert result["chunks_created"] >= 1
-    assert chunk.metadata["chunk_id"]
-    assert len(chunk.metadata["chunk_id"]) == 64
+    assert first["chunks_created"] >= 1
+    assert first["document_id"] == second["document_id"]
+    assert chunk.metadata["document_checksum"] == (
+        second["chunks"][0].metadata["document_checksum"]
+    )
     assert len(chunk.metadata["content_hash"]) == 64
-    assert chunk.metadata["document_id"] == result["document_id"]
-    assert captured["chroma"] is captured["bm25"]
+    assert chunk.metadata["content_hash"] == (
+        second["chunks"][0].metadata["content_hash"]
+    )
+    assert chunk.metadata["document_id"] == first["document_id"]
+    assert chunk.metadata["document_checksum"] == first["document_id"]
+    assert chunk.page_content == second["chunks"][0].page_content
     assert "SN2" in chunk.page_content
+
+    from services.indexing_config import build_deterministic_chunk_id
+
+    identity_kwargs = {
+        "user_id": "00000000-0000-0000-0000-000000000001",
+        "document_id": first["document_id"],
+        "indexing_version": "v1",
+        "chunk_index": chunk.metadata["chunk_index"],
+        "content_hash": chunk.metadata["content_hash"],
+    }
+    chunk_id = build_deterministic_chunk_id(**identity_kwargs)
+    assert chunk_id == build_deterministic_chunk_id(**identity_kwargs)
+    assert len(chunk_id) == 64
+
+    # Ingestion is now side-effect-free: persistence happens through the
+    # PostgreSQL index store, never through Chroma or the JSON BM25 file.
+    assert not hasattr(rag, "add_to_chroma")
+    assert not hasattr(rag, "add_to_bm25")
 
 
 def test_ingest_pdf_rejects_missing_file():

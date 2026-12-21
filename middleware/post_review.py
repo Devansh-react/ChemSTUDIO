@@ -29,7 +29,7 @@ def require_post_prediction_review(
     scores = state.get("validation_scores", {})
     retries = state.get("retry_count", {})
 
-    confidence = state.get("confidence", 0.0)
+    confidence = state.get("confidence")
 
     predictor_retry = retries.get("predictor", 0)
     verifier_retry = retries.get("verifier", 0)
@@ -65,7 +65,8 @@ def require_post_prediction_review(
     # ----------------------------------------
 
     if (
-        confidence < MIN_CONFIDENCE_THRESHOLD
+        confidence is not None
+        and confidence < MIN_CONFIDENCE_THRESHOLD
         and predictor_retry >= MAX_PREDICTOR_RETRIES
     ):
         return {

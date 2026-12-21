@@ -1,0 +1,50 @@
+flowchart TD
+    Upload["POST /documents/upload (authenticated, documents:write)"] --> Guard["Rate limit + content type / .pdf / signature checks;<br/>file-size and per-user quotas"]
+    Guard --> StoreFile["Stream to user-scoped upload directory"]
+    StoreFile --> Checksum["SHA-256 checksum + ownership validation"]
+    Checksum --> Existing{"Same user/checksum active document?"}
+    Existing -->|yes, compatible complete index| Reuse["Reuse indexed document; no PDF reparse"]
+    Existing -->|yes, compatible manifest with missing embeddings| Repair["Load stored chunks → regenerate missing embeddings"]
+    Existing -->|no or incompatible index| Extract["Extract or reuse stored page text + metadata"]
+    Extract --> Split["Page-aware chunking; deterministic chunk IDs"]
+    Split --> Config["Compute indexing configuration / fingerprint;<br/>choose new indexing_version"]
+    Config --> Persist["Persist pages, chunks, manifest, expected manifest chunks"]
+    Persist --> Embed["Generate configured embeddings in batches"]
+    Repair --> VerifyIndex
+    Embed --> VerifyIndex["Verify expected chunks, embedding count,<br/>model/revision/dimension, and fingerprint"]
+    VerifyIndex --> IndexValid{"Index complete?"}
+    IndexValid -->|no| RepairRequired["Mark manifest repair_required;<br/>preserve previous active version"]
+    IndexValid -->|yes| Activate["Atomically activate verified version;<br/>update document indexing metadata"]
+    Reuse --> UploadDone["Return checksum + db_document_id + indexing status"]
+    Repair --> UploadDone
+    Activate --> UploadDone
+    RepairRequired --> IngestError["Return ingestion failure / repair state"]
+
+    Reindex["POST /documents/{id}/reindex"] --> SamePipeline["Resolve stored user-owned file"]
+    SamePipeline --> Checksum
+
+    Predict["POST /predict with document_ids"] --> Resolve["Resolve UUIDs against authenticated user;<br/>require active, completed, indexed documents"]
+    Resolve --> Query["Retriever builds chemistry query"]
+    Query --> Search["PostgreSQL dense + FTS, user/document scoped"]
+    Search --> Fuse["RRF → optional cross-encoder → cited context in ReactionState"]
+
+    Delete["DELETE /documents/{id}"] --> Pending["Mark deletion_pending immediately;<br/>exclude from retrieval"]
+    Pending --> Queue["Create cleanup_jobs row + audit log"]
+    Queue --> Immediate["API background task may process job now"]
+    Queue --> Poller["CleanupWorker polls due jobs"]
+    Immediate --> Claim
+    Poller --> Claim["Atomic claim / lease; heartbeat while running"]
+    Claim --> Cleanup["Delete embeddings, chunks, pages, manifests;<br/>then delete owned file"]
+    Cleanup --> CleanupOK{"All rows and file removed?"}
+    CleanupOK -->|yes| Deleted["Mark document deleted + job completed;<br/>audit completion"]
+    CleanupOK -->|no| Backoff["Mark cleanup_failed/job failed;<br/>sanitized error + capped exponential retry"]
+    Backoff --> Poller
+
+    UserDelete["DELETE /auth/me"] --> Deactivate["Deactivate account + revoke active API keys"]
+    Deactivate --> DocumentJobs["Schedule each document cleanup + final user cleanup"]
+    DocumentJobs --> Queue
+
+    Retention["Operator runs index-retention script"] --> DryRun["Report eligible old inactive versions first"]
+    DryRun --> Confirm{"Explicit --apply --yes?"}
+    Confirm -->|no| ReportOnly["No deletion"]
+    Confirm -->|yes| RetentionDelete["Delete only old inactive, unprotected versions;<br/>never active/rebuilding/pending/repair-required"]

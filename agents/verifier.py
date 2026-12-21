@@ -108,13 +108,7 @@ def verifier_agent(state: State):
         []
     )
 
-    confidence = state.get(
-        "confidence",
-        0.0
-    )
-    if not confidence:
-        confidence = 0.0
-    
+    confidence = state.get("confidence")
 
     raw_score = (
         verify_prediction_with_context(

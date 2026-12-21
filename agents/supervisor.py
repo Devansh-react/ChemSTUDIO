@@ -266,7 +266,7 @@ class SupervisorAgent:
             run_id=self.workflow_run_id,
             attempt_no=attempt_no,
             prediction=prediction_text,
-            confidence=state.get("confidence") or 0.0,
+            confidence=state.get("confidence"),
             mechanism=state.get("prediction_mechanism") ,
             metadata=state.get("prediction_metadata", {}),
             validation_results=state.get("validation_results", {}),

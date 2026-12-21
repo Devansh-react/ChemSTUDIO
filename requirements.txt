@@ -9,6 +9,7 @@ python-dotenv
 pydantic
 pydantic-settings
 email-validator
+argon2-cffi
 
 # LangChain & LangGraph
 langchain
@@ -30,6 +31,9 @@ selfies
 pubchempy
 
 # RAG
+# pgvector is the authoritative vector store. Chroma/BM25 packages are kept
+# only for the rollback window and for re-embedding legacy data.
+pgvector==0.2.5
 chromadb
 # FastEmbed downloads this free model on first use.
 # Embedding model: BAAI/bge-small-en-v1.5

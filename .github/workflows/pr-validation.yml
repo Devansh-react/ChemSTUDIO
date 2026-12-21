@@ -1,0 +1,355 @@
+name: PR Validation
+
+on:
+  pull_request:
+    branches:
+      - main
+      - adm
+  push:
+    branches:
+      - adm
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUNBUFFERED: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+  REQUIRE_LLM_API_KEYS: "0"
+  REACTION_T5V2_ENDPOINT: ""
+  MODEL_ENDPOINT: ""
+
+jobs:
+  unit-tests:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    env:
+      EMBEDDING_PROVIDER: deterministic
+      CLEANUP_WORKER_ENABLED: "false"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Run unit tests with mocked external APIs
+        run: |
+          python -m pytest -q \
+            tests/test_rdkit_tool.py \
+            tests/test_reagent_resolver.py \
+            tests/test_reaction_t5v2_adapter.py \
+            tests/test_predictor_tool.py \
+            tests/test_prediction_pipeline.py \
+            tests/test_pipeline_qa.py \
+            tests/test_llm_fallback.py \
+            tests/test_auth_helpers.py \
+            tests/test_provider_keys.py \
+            tests/test_phase1_prediction_request.py \
+            tests/test_phase1_database_design.py \
+            tests/test_retrieval_ingestion.py \
+            tests/test_retrieval_evaluation.py \
+            tests/test_request_protection.py \
+            tests/test_rate_limit_backends.py
+
+  integration-tests:
+    name: Integration Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg15
+        env:
+          POSTGRES_USER: chemstudio
+          POSTGRES_PASSWORD: chemstudio_dev
+          POSTGRES_DB: chem_process_studio_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U chemstudio -d chem_process_studio_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      DATABASE_URL: postgresql+psycopg://chemstudio:chemstudio_dev@localhost:5432/chem_process_studio_ci
+      TEST_DATABASE_URL: postgresql+psycopg://chemstudio:chemstudio_dev@localhost:5432/chem_process_studio_test
+      REDIS_TEST_URL: redis://127.0.0.1:6379/0
+      EMBEDDING_PROVIDER: deterministic
+      CLEANUP_WORKER_ENABLED: "false"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Verify PostgreSQL readiness, pgvector, and Redis
+        run: |
+          python - <<'PY'
+          import os
+
+          import psycopg
+          import redis
+          from sqlalchemy.engine import make_url
+
+          raw_test_url = os.environ["TEST_DATABASE_URL"]
+          test_url = make_url(raw_test_url)
+          database_name = test_url.database or ""
+          if not database_name.endswith("_test"):
+              raise SystemExit(
+                  "Refusing to run CI against a database that does not end in _test"
+              )
+
+          admin_url = (
+              test_url.set(database="postgres")
+              .render_as_string(hide_password=False)
+              .replace("postgresql+psycopg://", "postgresql://", 1)
+          )
+          test_db_url = raw_test_url.replace(
+              "postgresql+psycopg://", "postgresql://", 1
+          )
+
+          with psycopg.connect(
+              admin_url, connect_timeout=10, autocommit=True
+          ) as connection:
+              exists = connection.execute(
+                  "SELECT 1 FROM pg_database WHERE datname = %s",
+                  (database_name,),
+              ).fetchone()
+              if not exists:
+                  connection.execute(f'CREATE DATABASE "{database_name}"')
+
+          with psycopg.connect(
+              test_db_url, connect_timeout=10, autocommit=True
+          ) as connection:
+              connection.execute("CREATE EXTENSION IF NOT EXISTS vector")
+              version = connection.execute(
+                  "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
+              ).fetchone()
+              if not version:
+                  raise SystemExit("pgvector extension is unavailable")
+              print(
+                  f"PostgreSQL ready: pgvector {version[0]} "
+                  f"enabled in {database_name}"
+              )
+
+          redis_client = redis.Redis.from_url(
+              os.environ["REDIS_TEST_URL"], socket_timeout=5
+          )
+          try:
+              if redis_client.ping() is not True:
+                  raise SystemExit("Redis ping failed")
+              print("Redis ready")
+          finally:
+              redis_client.close()
+          PY
+
+      - name: Verify migrations on a clean database
+        run: |
+          alembic upgrade head
+          alembic check
+
+      - name: Run integration tests against the isolated _test database and Redis
+        run: |
+          python -m pytest -q \
+            database/test_database.py \
+            tests/test_api_integration.py \
+            tests/test_model_endpoint_integration.py \
+            tests/test_prediction_pipeline.py \
+            tests/test_retrieval_ingestion.py \
+            tests/test_e2e_scenarios.py \
+            tests/test_auth.py \
+            tests/test_documents_api.py \
+            tests/test_pdf_ingestion_persistence.py \
+            tests/test_document_index_v2.py \
+            tests/test_worker_retention.py \
+            tests/test_monitoring_health.py \
+            tests/test_redis_integration.py
+
+  api-health-tests:
+    name: API Health Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg15
+        env:
+          POSTGRES_USER: chemstudio
+          POSTGRES_PASSWORD: chemstudio_dev
+          POSTGRES_DB: chem_process_studio_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U chemstudio -d chem_process_studio_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      DATABASE_URL: postgresql+psycopg://chemstudio:chemstudio_dev@localhost:5432/chem_process_studio_ci
+      TEST_DATABASE_URL: postgresql+psycopg://chemstudio:chemstudio_dev@localhost:5432/chem_process_studio_test
+      EMBEDDING_PROVIDER: deterministic
+      CLEANUP_WORKER_ENABLED: "false"
+      REQUIRE_LLM_API_KEYS: "0"
+      REACTION_T5V2_ENDPOINT: ""
+      MODEL_ENDPOINT: ""
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Verify PostgreSQL readiness and pgvector
+        run: |
+          python - <<'PY'
+          import os
+
+          import psycopg
+          from sqlalchemy.engine import make_url
+
+          raw_test_url = os.environ["TEST_DATABASE_URL"]
+          test_url = make_url(raw_test_url)
+          database_name = test_url.database or ""
+          if not database_name.endswith("_test"):
+              raise SystemExit(
+                  "Refusing to run CI against a database that does not end in _test"
+              )
+
+          admin_url = (
+              test_url.set(database="postgres")
+              .render_as_string(hide_password=False)
+              .replace("postgresql+psycopg://", "postgresql://", 1)
+          )
+          test_db_url = raw_test_url.replace(
+              "postgresql+psycopg://", "postgresql://", 1
+          )
+
+          with psycopg.connect(
+              admin_url, connect_timeout=10, autocommit=True
+          ) as connection:
+              exists = connection.execute(
+                  "SELECT 1 FROM pg_database WHERE datname = %s",
+                  (database_name,),
+              ).fetchone()
+              if not exists:
+                  connection.execute(f'CREATE DATABASE "{database_name}"')
+
+          with psycopg.connect(
+              test_db_url, connect_timeout=10, autocommit=True
+          ) as connection:
+              connection.execute("CREATE EXTENSION IF NOT EXISTS vector")
+              version = connection.execute(
+                  "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
+              ).fetchone()
+              if not version:
+                  raise SystemExit("pgvector extension is unavailable")
+              print(
+                  f"PostgreSQL ready: pgvector {version[0]} "
+                  f"enabled in {database_name}"
+              )
+          PY
+
+      - name: Verify FastAPI application import
+        run: |
+          python -c "import api.main; assert api.main.app is not None; print('FastAPI app import OK')"
+
+      - name: Run API startup and health tests with mocked model checks
+        run: |
+          python -m pytest -q \
+            tests/test_api_startup.py \
+            tests/test_reaction_t5v2_config_and_health.py \
+            tests/test_monitoring_health.py \
+            tests/test_model_endpoint_integration.py \
+            tests/test_api_integration.py::test_health_endpoint \
+            tests/test_api_integration.py::test_health_reports_api_database_and_model_separately \
+            tests/test_api_integration.py::test_health_returns_ok_when_dependencies_are_available \
+            tests/test_api_integration.py::test_health_liveness_does_not_check_dependencies \
+            tests/test_api_integration.py::test_health_check_never_runs_reaction_prediction \
+            tests/test_api_integration.py::test_health_returns_503_when_database_is_unavailable
+
+  code-quality:
+    name: Code Quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Check Python syntax
+        run: |
+          python -m compileall -q api agents Config database graph middleware schemas services tools utils scripts alembic
+
+      - name: Verify critical application imports
+        run: |
+          python -c "import api.main, database.models, agents.supervisor, tools.prediction.Rxn_predict_tool, tools.prediction.reaction_t5v2_adapter; print('Critical imports OK')"
+
+      - name: Validate dependency consistency
+        run: python -m pip check
+
+      - name: Validate environment variable documentation
+        run: python scripts/validate_env_docs.py
+
+      - name: Validate CI/CD workflow configuration
+        run: python -m pytest -q tests/test_ci_cd_config.py

@@ -1,0 +1,21 @@
+flowchart LR
+    PipelineQA["scripts/run_pipeline_qa.py"] --> QA["pytest tests/test_pipeline_qa.py"]
+    QA --> QAScope["Validation matrix, preview payload, retry/review policies,<br/>original reactants/conditions, real local PDF extraction"]
+    QAScope --> QAReports["JUnit XML + JSON + Markdown report"]
+    QAScope -. remote prediction is mocked .-> NoModel["No external model calls"]
+
+    Eval["scripts/run_retrieval_evaluation.py"] --> Fixture["Labeled fixture: user_id, document_ids,<br/>queries, relevant chunk IDs"]
+    Fixture --> ExistingIndex["Search existing user-scoped index;<br/>no PDF re-ingestion or embedding regeneration"]
+    ExistingIndex --> Strategies["dense / sparse / hybrid / hybrid_rerank"]
+    Strategies --> Metrics["Precision@K, Recall@K, MRR, nDCG@K, latency"]
+    Metrics --> EvalReport["JSON report or stdout"]
+
+    FullE2E["scripts/run_e2e_full.py"] --> LiveAPI["Running FastAPI + PostgreSQL + prediction model"]
+    LiveE2E["scripts/run_e2e_live.py"] --> LiveAPI
+    LiveAPI --> E2ECases["Auth, scopes, request/health contracts,<br/>predictions, document authorization/isolation,<br/>and model-backed integration cases"]
+    E2ECases --> E2EReport["Console + JSON report"]
+
+    UIE2E["scripts/run_streamlit_e2e.py"] --> AppTest["Streamlit AppTest"]
+    AppTest --> UIFlow["Register → render prediction form → submit prediction → logout"]
+    UIFlow --> LiveAPI
+    UIFlow --> UIReport["JSON report; optional test-user cleanup"]

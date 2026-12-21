@@ -227,5 +227,39 @@ async def test_predictions_and_reviews(session: AsyncSession):
     assert review_id is not None
 
 
+@pytest.mark.asyncio
+async def test_live_documents_reject_duplicate_user_checksum(session: AsyncSession):
+    from sqlalchemy import insert
+    from sqlalchemy.exc import IntegrityError
+    from database.models import User, Document
+
+    user_id = (
+        await session.execute(
+            insert(User)
+            .values(email="duplicate-doc@test.com", hashed_password="pwd")
+            .returning(User.id)
+        )
+    ).scalar()
+
+    base = {
+        "user_id": user_id,
+        "filename": "paper.pdf",
+        "object_key": "uploads/first.pdf",
+        "file_size_bytes": 10,
+        "checksum_sha256": "d" * 64,
+    }
+    await session.execute(insert(Document).values(**base))
+    await session.commit()
+
+    with pytest.raises(IntegrityError):
+        await session.execute(
+            insert(Document).values(
+                {**base, "object_key": "uploads/second.pdf"}
+            )
+        )
+        await session.commit()
+    await session.rollback()
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

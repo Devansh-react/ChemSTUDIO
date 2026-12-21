@@ -8,21 +8,10 @@ import hashlib
 import json
 from typing import Any, Iterable
 
-from tools.retrieval.bm25_tool import (
-    add_documents as add_to_bm25,
-)
-from tools.retrieval.bm25_tool import sparse_search
-from tools.retrieval.chroma_tool import (
-    add_document as add_to_chroma,
-    build_chunk_id,
-)
-from tools.retrieval.chroma_tool import (
-    dense_search,
-    mmr_search,
-    similarity_score_threshold,
-)
 from tools.retrieval.pdf_loader import pdf_loader
 from tools.retrieval.text_splitter import split_documents
+
+from database.retrieval_repository import dense_search, sparse_search
 
 
 DENSE_CANDIDATE_COUNT = 40
@@ -71,11 +60,11 @@ def _cache_hybrid_results(
 
 
 def ingest_pdf(pdf_path: str) -> dict[str, Any]:
-    """
-    Load, split, and index one PDF in both retrieval engines.
+    """Extract and chunk one PDF without writing to a vector store.
 
-    Chroma and BM25 use the same stable chunk IDs. This lets RRF identify
-    a chunk that appears in results from both retrieval engines.
+    PostgreSQL + pgvector is now the only vector store. This function is
+    intentionally side-effect-free so callers can stage chunks, compute a
+    stable identity, and persist them inside one controlled workflow.
     """
     pages = pdf_loader(pdf_path)
     chunks = split_documents(pages)
@@ -104,14 +93,10 @@ def ingest_pdf(pdf_path: str) -> dict[str, Any]:
         chunk.metadata["document_id"] = document_id
         chunk.metadata["document_checksum"] = document_checksum
         chunk.metadata["total_pages"] = total_pages
-        # Stable identity shared by Chroma, BM25, and the PostgreSQL chunk rows.
-        chunk.metadata["chunk_id"] = build_chunk_id(chunk)
         chunk.metadata["content_hash"] = hashlib.sha256(
-            chunk.page_content.encode("utf-8")
+            " ".join(chunk.page_content.split()).encode("utf-8")
         ).hexdigest()
 
-    chroma_result = add_to_chroma(chunks)
-    bm25_result = add_to_bm25(chunks)
     _hybrid_retrieval_cache.clear()
 
     return {
@@ -120,8 +105,7 @@ def ingest_pdf(pdf_path: str) -> dict[str, Any]:
         "total_pages": total_pages,
         "chunks_created": len(chunks),
         "chunks": chunks,
-        "chroma": chroma_result,
-        "bm25": bm25_result,
+        "pages": pages,
     }
 
 
@@ -197,20 +181,58 @@ def reciprocal_rank_fusion(
     return final_candidates
 
 
+def _extract_search_scope(
+    metadata_filter: dict[str, Any] | None,
+    user_id: str | None,
+    document_ids: list[str] | None,
+) -> tuple[str | None, list[str] | None]:
+    """Parse internal scope fields without trusting them as authorization.
+
+    The API sets ``user_id`` from the authenticated principal. The legacy
+    metadata filter is accepted only to keep older internal call sites working;
+    the caller must still supply the authenticated user ID.
+    """
+    resolved_user_id = user_id
+    resolved_document_ids = document_ids
+
+    if metadata_filter:
+        resolved_user_id = resolved_user_id or metadata_filter.get("user_id")
+        if resolved_document_ids is None:
+            raw = metadata_filter.get("document_id")
+            if isinstance(raw, dict) and "$in" in raw:
+                resolved_document_ids = list(raw["$in"])
+
+    return (
+        str(resolved_user_id) if resolved_user_id else None,
+        [str(value) for value in resolved_document_ids]
+        if resolved_document_ids
+        else None,
+    )
+
+
 def hybrid_retrieve_context(
     query: str,
     k: int = RRF_CANDIDATE_COUNT,
     dense_k: int = DENSE_CANDIDATE_COUNT,
     sparse_k: int = SPARSE_CANDIDATE_COUNT,
     metadata_filter: dict[str, Any] | None = None,
+    user_id: str | None = None,
+    document_ids: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """
-    Retrieve dense and sparse candidates, then combine them with RRF.
+    """Retrieve user-scoped dense and sparse candidates, then fuse with RRF.
 
-    This returns RRF candidates for the next cross-encoder reranking step.
-    It does not yet return the final LLM context.
+    Dense search uses pgvector cosine distance. Sparse search uses PostgreSQL
+    full-text ranking. Both apply the authenticated user and authorized
+    document scope inside SQL. If no authenticated user is supplied, this
+    function fails closed and returns no results.
     """
     if not query.strip():
+        return []
+
+    resolved_user_id, resolved_document_ids = _extract_search_scope(
+        metadata_filter, user_id, document_ids
+    )
+    if not resolved_user_id:
         return []
 
     cache_key = _build_cache_key(
@@ -218,7 +240,10 @@ def hybrid_retrieve_context(
         k=k,
         dense_k=dense_k,
         sparse_k=sparse_k,
-        metadata_filter=metadata_filter,
+        metadata_filter={
+            "user_id": resolved_user_id,
+            "document_ids": resolved_document_ids,
+        },
     )
 
     cached_candidates = _hybrid_retrieval_cache.get(cache_key)
@@ -226,17 +251,29 @@ def hybrid_retrieve_context(
         _hybrid_retrieval_cache.move_to_end(cache_key)
         return deepcopy(cached_candidates)
 
-    dense_candidates = dense_search(
-        query=query,
-        k=dense_k,
-        metadata_filter=metadata_filter,
-    )
+    dense_candidates: list[dict[str, Any]] = []
+    sparse_candidates: list[dict[str, Any]] = []
+    try:
+        dense_candidates = dense_search(
+            user_id=resolved_user_id,
+            document_ids=resolved_document_ids,
+            query=query,
+            k=dense_k,
+        )
+    except Exception:
+        # Retrieval must remain usable when the optional embedding runtime is
+        # unavailable; sparse FTS is still fully user-scoped.
+        dense_candidates = []
 
-    sparse_candidates = sparse_search(
-        query=query,
-        k=sparse_k,
-        metadata_filter=metadata_filter,
-    )
+    try:
+        sparse_candidates = sparse_search(
+            user_id=resolved_user_id,
+            document_ids=resolved_document_ids,
+            query=query,
+            k=sparse_k,
+        )
+    except Exception:
+        sparse_candidates = []
 
     fused_candidates = reciprocal_rank_fusion(
         ranked_result_sets=[
@@ -271,29 +308,46 @@ def hybrid_retrieve_context(
 def retrieve_context(
     query: str,
     k: int = 5,
+    *,
+    user_id: str,
+    document_ids: list[str] | None = None,
 ):
-    """Return hybrid RRF candidates."""
+    """Return user-scoped hybrid RRF candidates."""
     return hybrid_retrieve_context(
         query=query,
         k=k,
+        user_id=user_id,
+        document_ids=document_ids,
     )
+
 
 def retrieve_context_mmr(
     query: str,
     k: int = 5,
+    *,
+    user_id: str,
+    document_ids: list[str] | None = None,
 ):
-    """Legacy dense-only MMR retrieval."""
-    return mmr_search(
+    """Deprecated alias retained for older imports; now hybrid retrieval."""
+    return retrieve_context(
         query=query,
         k=k,
+        user_id=user_id,
+        document_ids=document_ids,
     )
+
 
 def retrieve_context_similarity(
     query: str,
     k: int = 5,
+    *,
+    user_id: str,
+    document_ids: list[str] | None = None,
 ):
-    """Legacy thresholded dense retrieval."""
-    return similarity_score_threshold(
+    """Deprecated alias retained for older imports; now hybrid retrieval."""
+    return retrieve_context(
         query=query,
         k=k,
+        user_id=user_id,
+        document_ids=document_ids,
     )

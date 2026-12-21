@@ -45,12 +45,16 @@ async def get_api_key_record(
             headers={"WWW-Authenticate": "ApiKey"},
         )
     from datetime import datetime, timezone
-    if api_key_record.expires_at is not None and api_key_record.expires_at < datetime.now(timezone.utc):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="API key expired",
-            headers={"WWW-Authenticate": "ApiKey"},
-        )
+    expires_at = api_key_record.expires_at
+    if expires_at is not None:
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at < datetime.now(timezone.utc):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="API key expired",
+                headers={"WWW-Authenticate": "ApiKey"},
+            )
     # Update last_used_at (async, fire-and-forget)
     # We don't await to avoid adding latency to the request
 
@@ -69,8 +73,14 @@ async def get_current_user(
     user = await db_service.get_user_by_id(api_key_record.user_id)
     if not user:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
+            status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User not found",
+            headers={"WWW-Authenticate": "ApiKey"},
+        )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is deactivated",
         )
     return user
 

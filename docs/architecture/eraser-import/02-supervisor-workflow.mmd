@@ -1,0 +1,82 @@
+flowchart TD
+    Start["Request or direct SupervisorAgent.run(state)"] --> Init["status=initialized; set current_agent=supervisor"]
+    Init --> Intent{"task_type supplied?"}
+    Intent -->|prediction / validation / explanation| Plan
+    Intent -->|otherwise| Classify["classify_intent: query contains explain/why → explanation;<br/>valid/check → validation; otherwise → prediction"]
+    Classify --> Plan["plan(intent)"]
+
+    Plan -->|prediction| PlanPred["validator → retriever → pre_review → predictor → verifier → explainer"]
+    Plan -->|validation| PlanValidate["validator"]
+    Plan -->|explanation| PlanExplain["explainer"]
+    PlanPred --> RunRecordPred["Create workflow_run when user_id and DB are available"]
+    PlanValidate --> RunRecordVal["Create workflow_run when user_id and DB are available"]
+    PlanExplain --> RunRecordExplain["Create workflow_run when user_id and DB are available"]
+    RunRecordPred --> V["validator: RDKit validate SMILES, set canonical_smiles;<br/>status=validated or failed"]
+    V --> VOk{"Input valid?"}
+    VOk -->|no| Failed["status=failed → END"]
+    VOk -->|yes| R["retriever agent"]
+
+    R --> HasDocs{"pdf_ingested?"}
+    HasDocs -->|no| EmptyContext["No search; retrieved_context=[];<br/>external_doc_available=false"]
+    HasDocs -->|yes| AuthScope{"user_id present?"}
+    AuthScope -->|no| RetrievalWarning["No retrieval; add authenticated-user warning"]
+    AuthScope -->|yes| Query["Build query from canonical SMILES,<br/>mechanism, sorted conditions"]
+    Query --> Hybrid["Dense pgvector + sparse PostgreSQL FTS;<br/>both user/document scoped"]
+    Hybrid --> Fuse["Fuse up to 40 dense + 40 sparse candidates;<br/>RRF returns up to 30"]
+    Fuse --> Candidates{"Candidates found?"}
+    Candidates -->|no| NoMatches["Empty context + no-relevant-chunks warning"]
+    Candidates -->|yes| Rerank["Cross-encoder reranks; keep up to 8 cited chunks"]
+    Rerank --> RerankOK{"Reranker available?"}
+    RerankOK -->|no| RRFallback["Use top RRF chunks + warning"]
+    RerankOK -->|yes| ContextReady["Store reranked cited context"]
+    EmptyContext --> Pre
+    RetrievalWarning --> Pre
+    NoMatches --> Pre
+    RRFallback --> Pre
+    ContextReady --> Pre
+
+    Pre["pre_review: construct review payload;<br/>status=pre_reviewed"] --> APIReview{"skip_human_review=true?"}
+    APIReview -->|yes, normal /predict API| AutoApprove["Auto-approve; continue"]
+    APIReview -->|no, interactive graph call| Interrupt["LangGraph interrupt(payload); checkpointed graph awaits resume"]
+    Interrupt --> Feedback["On resume, record feedback decision/comment/edited_fields"]
+    AutoApprove --> Model
+    Feedback --> Model
+
+    Model["predictor: require canonical SMILES + mechanism"]
+    Model --> ReagentResolve["ReactionPredictor + reagent_resolver:<br/>preserve original reactant order; resolve reagent SMILES<br/>from built-in map or optional PubChem lookup"]
+    ReagentResolve --> RemoteCall["POST configured MODEL_ENDPOINT /predict;<br/>HTTP retries + timeout"]
+    RemoteCall --> RemoteOK{"Remote request succeeded?"}
+    RemoteOK -->|no| PredictFail["Set status=failed + sanitized warning"]
+    RemoteOK -->|yes| RemoteProduct{"Remote product passes reaction checks?"}
+    RemoteProduct -->|yes| Prediction["Store prediction, confidence, mechanism, metadata;<br/>status=predicted"]
+    RemoteProduct -->|no| LLMFallback["Try LLM fallback unless disabled;<br/>candidate must pass SMILES + reaction guards"]
+    LLMFallback --> FallbackOK{"Valid fallback product?"}
+    FallbackOK -->|yes| Prediction
+    FallbackOK -->|no| RemoteRejected["Keep remote result (if any), record fallback failure;<br/>status=predicted with warning"]
+    Prediction --> Verify
+    RemoteRejected --> Verify
+    PredictFail --> Failed
+
+    Verify["verifier: RDKit product/reaction validation +<br/>context score (pass ≥ 0.25) + mechanism score (pass ≥ 0.50);<br/>status=verified"]
+    Verify --> RetryDecision{"Retry middleware decision"}
+    RetryDecision -->|no validation results| UnsupportedRetry["Middleware targets validator, but supervisor retry handler<br/>does not support that target"]
+    UnsupportedRetry --> RetryError["Supervisor catches workflow exception;<br/>status=failed → END"]
+    RetryError --> Failed
+    RetryDecision -->|product or mechanism invalid;<br/>predictor retry count below 3| RetryPredict["retry_count[predictor]++, workflow++;<br/>plan = predictor → verifier → explainer"]
+    RetryDecision -->|context validation false;<br/>retriever retry count below 2| RetryRetriever["retry_count[retriever]++, workflow++;<br/>plan = retriever → pre_review → predictor → verifier → explainer"]
+    RetryDecision -->|confidence below 0.50 and predictor retry count below 3| RetryPredict
+    RetryDecision -->|no retry, or workflow retries reached 5| ReviewCheck
+    RetryPredict -->|resume predictor plan| Model
+    RetryRetriever -->|resume retriever plan| R
+
+    ReviewCheck{"Post-review predicate met?"}
+    ReviewCheck -->|product invalid or confidence below 0.60 after 3 predictor retries;<br/>or mechanism below 0.20 / context below 0.35 after 2 verifier retries| Warning["Append human-review-recommended warning;<br/>does not invoke human_review agent"]
+    ReviewCheck -->|no| Explain
+    Warning --> Explain
+    Explain["explainer: LLM report, template fallback on error;<br/>status=explained"]
+    Explain --> Complete["Supervisor marks plan complete;<br/>status=completed → END"]
+
+    RunRecordVal --> ValidateOnly["validator: RDKit validate SMILES, set canonical_smiles;<br/>status=validated or failed"]
+    ValidateOnly --> ValidateEnd["END: completed when valid; failed when invalid"]
+    RunRecordExplain --> ExplainOnly["explainer: LLM report, template fallback on error"]
+    ExplainOnly --> ExplainEnd["Supervisor marks completed; END with explanation"]

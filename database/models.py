@@ -2,9 +2,30 @@ from datetime import datetime
 from typing import Optional
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, BigInteger, CheckConstraint, ForeignKey, Index, String, Text, UniqueConstraint, desc, text
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    CheckConstraint,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    desc,
+    text,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, INET, JSONB, UUID as PG_UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+from Config.settings import get_settings
+
+
+# The dimension is configured from the embedding model (BAAI/bge-small-en-v1.5
+# produces 384-dimensional vectors). It is kept in one place so migrations,
+# ingestion and retrieval cannot disagree silently.
+EMBEDDING_DIMENSION = get_settings().embedding_dimension
 
 
 class Base(DeclarativeBase):
@@ -69,34 +90,113 @@ class Document(Base):
         PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
     filename: Mapped[str] = mapped_column(String(512), nullable=False)
+    # Server-controlled relative path below the upload root. Never accept this
+    # value from a client.
     object_key: Mapped[str] = mapped_column(String(1024), unique=True, nullable=False)
     file_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     mime_type: Mapped[Optional[str]] = mapped_column(String(100))
     total_pages: Mapped[Optional[int]]
     chunk_count: Mapped[int] = mapped_column(nullable=False, default=0)
     ingestion_status: Mapped[str] = mapped_column(
-        String(20), nullable=False, default="pending"
+        String(30), nullable=False, default="pending"
     )
     ingestion_error: Mapped[Optional[str]] = mapped_column(Text)
     checksum_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+
+    # PostgreSQL/pgvector indexing state. The Chroma columns remain only as
+    # deprecated migration artifacts until the rollback window has closed.
+    indexing_version: Mapped[Optional[str]] = mapped_column(String(64))
+    indexing_fingerprint: Mapped[Optional[str]] = mapped_column(String(64))
+    indexing_status: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="pending"
+    )
+    embedding_model: Mapped[Optional[str]] = mapped_column(String(255))
+    embedding_model_revision: Mapped[Optional[str]] = mapped_column(String(100))
+    embedding_dimension: Mapped[Optional[int]]
     chroma_collection: Mapped[Optional[str]] = mapped_column(String(255))
     bm25_indexed: Mapped[bool] = mapped_column(nullable=False, default=False)
+
+    deletion_status: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="active"
+    )
     document_metadata: Mapped[dict] = mapped_column("metadata", JSONB, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
     deleted_at: Mapped[Optional[datetime]]
 
     user: Mapped["User"] = relationship(back_populates="documents")
-    chunks: Mapped[list["DocumentChunk"]] = relationship(back_populates="document", cascade="all, delete-orphan")
+    chunks: Mapped[list["DocumentChunk"]] = relationship(
+        back_populates="document",
+        cascade="all, delete-orphan",
+    )
+    pages: Mapped[list["DocumentPage"]] = relationship(
+        back_populates="document",
+        cascade="all, delete-orphan",
+    )
+    manifests: Mapped[list["IndexManifest"]] = relationship(
+        back_populates="document",
+        cascade="all, delete-orphan",
+    )
     run_documents: Mapped[list["WorkflowRunDocument"]] = relationship(back_populates="document")
 
     __table_args__ = (
-        CheckConstraint("ingestion_status IN ('pending','processing','completed','failed')", name="documents_ingestion_status_check"),
+        CheckConstraint(
+            "ingestion_status IN ('pending','processing','completed','failed','repair_required')",
+            name="documents_ingestion_status_check",
+        ),
+        CheckConstraint(
+            "indexing_status IN ('pending','indexing','indexed','failed','repair_required')",
+            name="documents_indexing_status_check",
+        ),
+        CheckConstraint(
+            "deletion_status IN ('active','deletion_pending','cleanup_in_progress','deleted','cleanup_failed')",
+            name="documents_deletion_status_check",
+        ),
         CheckConstraint("file_size_bytes >= 0", name="documents_file_size_check"),
         CheckConstraint("total_pages >= 0", name="documents_total_pages_check"),
         CheckConstraint("chunk_count >= 0", name="documents_chunk_count_check"),
+        UniqueConstraint("id", "user_id", name="uq_documents_id_user"),
         Index("idx_documents_user", "user_id", postgresql_where=text("deleted_at IS NULL")),
         Index("idx_documents_checksum", "checksum_sha256"),
+        Index("idx_documents_indexing_version", "user_id", "indexing_version"),
+        Index(
+            "uq_documents_user_checksum_active",
+            "user_id",
+            "checksum_sha256",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
+    )
+
+
+class DocumentPage(Base):
+    """Extracted page text retained for re-chunking without PDF re-extraction."""
+
+    __tablename__ = "document_pages"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
+    document_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    user_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    page_number: Mapped[int] = mapped_column(nullable=False)
+    page_text: Mapped[str] = mapped_column(Text, nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+
+    document: Mapped["Document"] = relationship(back_populates="pages")
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["document_id", "user_id"],
+            ["documents.id", "documents.user_id"],
+            ondelete="CASCADE",
+            name="fk_document_pages_document_user",
+        ),
+        UniqueConstraint(
+            "document_id", "page_number", name="uq_document_pages_document_page"
+        ),
+        CheckConstraint("page_number > 0", name="document_pages_page_number_check"),
+        Index("idx_document_pages_user", "user_id"),
+        Index("idx_document_pages_document", "document_id"),
     )
 
 
@@ -104,12 +204,12 @@ class DocumentChunk(Base):
     __tablename__ = "document_chunks"
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
-    document_id: Mapped[UUID] = mapped_column(
-        PG_UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False
-    )
-    # Stable chunk identity. The same source content can belong to documents
-    # owned by different users, so uniqueness is scoped per document below.
+    document_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    user_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    # Deterministic identity: sha256(user_id|document_id|version|index|hash).
+    # The same PDF owned by two users therefore produces different chunk IDs.
     chunk_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    chunk_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
     page_number: Mapped[int] = mapped_column(nullable=False)
     chunk_index: Mapped[int] = mapped_column(nullable=False)
     section_heading: Mapped[Optional[str]] = mapped_column(String(512))
@@ -117,20 +217,205 @@ class DocumentChunk(Base):
     char_end: Mapped[Optional[int]]
     token_count: Mapped[Optional[int]]
     content_hash: Mapped[Optional[str]] = mapped_column(String(64))
+    indexing_version: Mapped[str] = mapped_column(String(64), nullable=False, default="v1")
     chroma_indexed: Mapped[bool] = mapped_column(nullable=False, default=False)
     bm25_indexed: Mapped[bool] = mapped_column(nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
 
     document: Mapped["Document"] = relationship(back_populates="chunks")
+    embeddings: Mapped[list["DocumentEmbedding"]] = relationship(
+        back_populates="chunk",
+        cascade="all, delete-orphan",
+    )
 
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["document_id", "user_id"],
+            ["documents.id", "documents.user_id"],
+            ondelete="CASCADE",
+            name="fk_document_chunks_document_user",
+        ),
+        UniqueConstraint("chunk_id", name="uq_chunks_chunk_id"),
+        UniqueConstraint(
+            "chunk_id",
+            "document_id",
+            "user_id",
+            name="uq_chunks_id_document_user",
+        ),
+        UniqueConstraint(
+            "document_id",
+            "indexing_version",
+            "chunk_index",
+            name="uq_chunks_document_version_index",
+        ),
         CheckConstraint("page_number > 0", name="chunks_page_number_check"),
         CheckConstraint("chunk_index >= 0", name="chunks_chunk_index_check"),
         CheckConstraint("char_start >= 0", name="chunks_char_start_check"),
         CheckConstraint("char_end >= char_start", name="chunks_char_end_check"),
         CheckConstraint("token_count >= 0", name="chunks_token_count_check"),
-        UniqueConstraint("document_id", "chunk_index", name="uq_chunks_document_chunk_index"),
         Index("idx_chunks_document", "document_id"),
+        Index("idx_chunks_user", "user_id"),
+        Index("idx_chunks_indexing_version", "user_id", "indexing_version"),
+    )
+
+
+class DocumentEmbedding(Base):
+    __tablename__ = "document_embeddings"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
+    chunk_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    document_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    user_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    embedding: Mapped[list[float]] = mapped_column(
+        Vector(EMBEDDING_DIMENSION), nullable=False
+    )
+    embedding_model: Mapped[str] = mapped_column(String(255), nullable=False)
+    embedding_model_revision: Mapped[str] = mapped_column(String(100), nullable=False)
+    indexing_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+
+    chunk: Mapped["DocumentChunk"] = relationship(back_populates="embeddings")
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["chunk_id", "document_id", "user_id"],
+            [
+                "document_chunks.chunk_id",
+                "document_chunks.document_id",
+                "document_chunks.user_id",
+            ],
+            ondelete="CASCADE",
+            name="fk_embeddings_chunk_owner",
+        ),
+        UniqueConstraint("chunk_id", name="uq_embeddings_chunk_id"),
+        CheckConstraint(
+            "embedding_model <> ''", name="embeddings_model_not_empty_check"
+        ),
+        Index("idx_embeddings_user", "user_id"),
+        Index("idx_embeddings_document", "document_id"),
+        Index(
+            "idx_embeddings_user_document_version",
+            "user_id",
+            "document_id",
+            "indexing_version",
+        ),
+        Index(
+            "ix_document_embeddings_vector_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
+
+
+class IndexManifest(Base):
+    __tablename__ = "index_manifests"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    document_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    indexing_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    indexing_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    expected_chunk_count: Mapped[int] = mapped_column(nullable=False, default=0)
+    embedding_model: Mapped[str] = mapped_column(String(255), nullable=False)
+    embedding_model_revision: Mapped[str] = mapped_column(String(100), nullable=False)
+    embedding_dimension: Mapped[int] = mapped_column(nullable=False)
+    configuration: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="pending")
+    last_verified_at: Mapped[Optional[datetime]]
+    created_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+
+    document: Mapped["Document"] = relationship(back_populates="manifests")
+    expected_chunks: Mapped[list["IndexManifestChunk"]] = relationship(
+        back_populates="manifest",
+        cascade="all, delete-orphan",
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["document_id", "user_id"],
+            ["documents.id", "documents.user_id"],
+            ondelete="CASCADE",
+            name="fk_index_manifests_document_user",
+        ),
+        UniqueConstraint(
+            "document_id", "indexing_version", name="uq_manifest_document_version"
+        ),
+        CheckConstraint(
+            "status IN ('pending','indexing','complete','failed','repair_required','superseded')",
+            name="index_manifests_status_check",
+        ),
+        CheckConstraint(
+            "expected_chunk_count >= 0", name="index_manifests_expected_chunks_check"
+        ),
+        CheckConstraint(
+            "embedding_dimension > 0", name="index_manifests_dimension_check"
+        ),
+        Index("idx_manifests_user_document", "user_id", "document_id"),
+        Index("idx_manifests_status", "status"),
+    )
+
+
+class IndexManifestChunk(Base):
+    __tablename__ = "index_manifest_chunks"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
+    manifest_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("index_manifests.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    document_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    chunk_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    chunk_index: Mapped[int] = mapped_column(nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    page_number: Mapped[int] = mapped_column(nullable=False)
+    token_count: Mapped[int] = mapped_column(nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+
+    manifest: Mapped["IndexManifest"] = relationship(back_populates="expected_chunks")
+
+    __table_args__ = (
+        UniqueConstraint(
+            "manifest_id", "chunk_index", name="uq_manifest_chunks_index"
+        ),
+        UniqueConstraint("manifest_id", "chunk_id", name="uq_manifest_chunks_chunk"),
+        Index("idx_manifest_chunks_manifest", "manifest_id"),
+        Index("idx_manifest_chunks_user", "user_id"),
+        Index("idx_manifest_chunks_document", "document_id"),
+    )
+
+
+class CleanupJob(Base):
+    __tablename__ = "cleanup_jobs"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    document_id: Mapped[Optional[UUID]] = mapped_column(PG_UUID(as_uuid=True))
+    kind: Mapped[str] = mapped_column(String(20), nullable=False, default="document")
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="pending")
+    attempts: Mapped[int] = mapped_column(nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(nullable=False, default=10)
+    last_error: Mapped[Optional[str]] = mapped_column(Text)
+    scheduled_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+    next_attempt_at: Mapped[Optional[datetime]]
+    completed_at: Mapped[Optional[datetime]]
+    created_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('document','user')", name="cleanup_jobs_kind_check"),
+        CheckConstraint(
+            "status IN ('pending','in_progress','completed','failed')",
+            name="cleanup_jobs_status_check",
+        ),
+        CheckConstraint("attempts >= 0", name="cleanup_jobs_attempts_check"),
+        CheckConstraint("max_attempts > 0", name="cleanup_jobs_max_attempts_check"),
+        Index("idx_cleanup_jobs_status", "status", "next_attempt_at"),
+        Index("idx_cleanup_jobs_user", "user_id"),
+        Index("idx_cleanup_jobs_document", "document_id"),
     )
 
 

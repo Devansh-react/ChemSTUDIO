@@ -1,0 +1,119 @@
+name: Docker Validation
+
+on:
+  pull_request:
+    branches:
+      - main
+      - adm
+  push:
+    branches:
+      - adm
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docker-build:
+    name: Backend Docker Build Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python for configuration checks
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate required environment variables are documented
+        run: python scripts/validate_env_docs.py
+
+      - name: Build backend image without pushing
+        env:
+          IMAGE_TAG: chemstudio-backend:pr-${{ github.sha }}
+        run: |
+          docker build --pull --tag "${IMAGE_TAG}" .
+
+      - name: Validate dependency installation inside the image
+        env:
+          IMAGE_TAG: chemstudio-backend:pr-${{ github.sha }}
+        run: |
+          docker run --rm --entrypoint python "${IMAGE_TAG}" -m pip check
+          docker run --rm --entrypoint python "${IMAGE_TAG}" -c "import api.main, database.models, tools.prediction.Rxn_predict_tool; print('Image dependencies and imports OK')"
+          docker run --rm --entrypoint python "${IMAGE_TAG}" -c "from Config.provider_keys import validate_provider_keys; report = validate_provider_keys({}); assert report['ok'] is False; print('Provider key validation is sanitized and not baked in')"
+
+      - name: Ensure no environment files or secrets are embedded in the image
+        env:
+          IMAGE_TAG: chemstudio-backend:pr-${{ github.sha }}
+        run: |
+          if docker run --rm --entrypoint sh "${IMAGE_TAG}" -c 'find /app -name ".env" -o -name ".env.*" | grep -q .'; then
+            echo "::error::Found .env file inside the built image."
+            exit 1
+          fi
+          docker image inspect "${IMAGE_TAG}" --format '{{json .Config.Env}}' > /tmp/image-env.json
+          if grep -Eqi '(MISTRAL_API_KEY|NEMOTRON_API_KEY|POSTGRES_PASSWORD|DATABASE_URL|REACTION_T5V2_ENDPOINT|MODEL_ENDPOINT|PRIVATE KEY)' /tmp/image-env.json; then
+            echo "::error::Potential secret/material configuration found in image environment."
+            exit 1
+          fi
+          docker history --no-trunc --format '{{.CreatedBy}}' "${IMAGE_TAG}" > /tmp/image-history.txt
+          if grep -Eqi '(MISTRAL_API_KEY|NEMOTRON_API_KEY|POSTGRES_PASSWORD|DATABASE_URL|REACTION_T5V2_ENDPOINT|BEGIN (RSA|OPENSSH|EC) PRIVATE KEY)' /tmp/image-history.txt; then
+            echo "::error::Potential secret material found in image history."
+            exit 1
+          fi
+          echo "No embedded environment files or secret material detected."
+
+      - name: Start container and verify liveness
+        env:
+          IMAGE_TAG: chemstudio-backend:pr-${{ github.sha }}
+        run: |
+          docker run -d --name chemstudio-liveness-check \
+            -e CHEMSTUDIO_HOST=0.0.0.0 \
+            -e CHEMSTUDIO_PORT=8000 \
+            -e CLEANUP_WORKER_ENABLED=false \
+            -e REQUIRE_LLM_API_KEYS=0 \
+            -p 8000:8000 "${IMAGE_TAG}"
+          ready=0
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --show-error --max-time 5 http://127.0.0.1:8000/health/live > /tmp/live.json; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "${ready}" -ne 1 ]; then
+            echo "::error::Container did not become live within the timeout."
+            docker logs chemstudio-liveness-check >&2 || true
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json
+
+          with open("/tmp/live.json", encoding="utf-8") as handle:
+              payload = json.load(handle)
+          assert payload == {"status": "ok", "api": "available"}, payload
+          print("Container liveness check passed:", payload)
+          PY
+
+      - name: Capture container logs on failure
+        if: failure()
+        run: |
+          docker logs chemstudio-liveness-check > docker-validation.log 2>&1 || true
+          cat docker-validation.log || true
+
+      - name: Upload container logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-validation-logs
+          path: docker-validation.log
+          if-no-files-found: ignore
+
+      - name: Stop validation container
+        if: always()
+        run: docker rm -f chemstudio-liveness-check || true

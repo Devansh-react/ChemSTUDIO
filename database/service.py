@@ -1,13 +1,14 @@
 from datetime import datetime
 from uuid import UUID
 from typing import Optional, List
-from annotated_types import doc
-from sqlalchemy import select, update
+from sqlalchemy import case, func, select, text, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.models import (
     User, ApiKey, Document, DocumentChunk,
-    WorkflowRun, WorkflowStep, Prediction, HumanReview, WorkflowRunDocument
+    WorkflowRun, WorkflowStep, Prediction, HumanReview, WorkflowRunDocument,
+    CleanupJob, AuditLog,
 )
 from database.database import Database
 
@@ -15,6 +16,15 @@ from database.database import Database
 class DatabaseService:
     def __init__(self, db: Database):
         self.db = db
+
+    @staticmethod
+    def _document_preference():
+        """Order live document rows by usefulness, then recency."""
+        return (
+            case((Document.ingestion_status == "completed", 0), else_=1),
+            Document.chunk_count.desc(),
+            Document.created_at.desc(),
+        )
 
     # ============ USERS ============
     async def create_user(self, email: str, hashed_password: str, full_name: str = None,
@@ -41,6 +51,16 @@ class DatabaseService:
         async with self.db.session() as session:
             result = await session.execute(select(User).where(User.id == user_id))
             return result.scalar_one_or_none()
+
+    async def update_user_password_hash(self, user_id: UUID, hashed_password: str) -> None:
+        """Persist a new password hash after a successful legacy login."""
+        async with self.db.session() as session:
+            await session.execute(
+                update(User)
+                .where(User.id == user_id)
+                .values(hashed_password=hashed_password, updated_at=datetime.utcnow())
+            )
+            await session.commit()
 
     # ============ API KEYS ============
     async def create_api_key(self, user_id: UUID, key_prefix: str, key_hash: str,
@@ -91,27 +111,82 @@ class DatabaseService:
                 ingestion_status="pending"
             )
             session.add(doc)
-            await session.commit()
+            try:
+                await session.commit()
+            except IntegrityError as error:
+                await session.rollback()
+                constraint = getattr(
+                    getattr(error.orig, "diag", None),
+                    "constraint_name",
+                    None,
+                )
+                if constraint != "uq_documents_user_checksum_active":
+                    raise
+                # Another upload won the race for the same content. Reuse the
+                # existing live row instead of returning a duplicate error.
+                result = await session.execute(
+                    select(Document)
+                    .where(Document.user_id == user_id)
+                    .where(Document.checksum_sha256 == checksum_sha256)
+                    .where(Document.deleted_at.is_(None))
+                    .order_by(*self._document_preference())
+                    .limit(1)
+                )
+                existing = result.scalar_one_or_none()
+                if existing is None:
+                    raise
+                return existing
             await session.refresh(doc)
             return doc
 
-    async def update_document_ingestion(self, doc_id: UUID, status: str,
-                                        chunk_count: int = None, chroma_collection: str = None,
-                                        error: str = None, bm25_indexed: bool = False) -> Document:
+    async def update_document_ingestion(
+        self,
+        doc_id: UUID,
+        status: str,
+        chunk_count: int = None,
+        chroma_collection: str = None,
+        error: str = None,
+        bm25_indexed: bool = False,
+        *,
+        user_id: UUID | None = None,
+        indexing_status: str | None = None,
+        indexing_version: str | None = None,
+        indexing_fingerprint: str | None = None,
+        embedding_model: str | None = None,
+        embedding_model_revision: str | None = None,
+        embedding_dimension: int | None = None,
+        total_pages: int | None = None,
+    ) -> Document:
         async with self.db.session() as session:
             values = {"ingestion_status": status, "updated_at": datetime.utcnow()}
             if chunk_count is not None:
                 values["chunk_count"] = chunk_count
             if chroma_collection:
+                # Deprecated rollback artifact; never required by pgvector.
                 values["chroma_collection"] = chroma_collection
-            if error:
+            if error is not None:
                 values["ingestion_error"] = error
             if bm25_indexed:
                 values["bm25_indexed"] = True
+            if indexing_status is not None:
+                values["indexing_status"] = indexing_status
+            if indexing_version is not None:
+                values["indexing_version"] = indexing_version
+            if indexing_fingerprint is not None:
+                values["indexing_fingerprint"] = indexing_fingerprint
+            if embedding_model is not None:
+                values["embedding_model"] = embedding_model
+            if embedding_model_revision is not None:
+                values["embedding_model_revision"] = embedding_model_revision
+            if embedding_dimension is not None:
+                values["embedding_dimension"] = embedding_dimension
+            if total_pages is not None:
+                values["total_pages"] = total_pages
 
-            await session.execute(
-                update(Document).where(Document.id == doc_id).values(**values)
-            )
+            statement = update(Document).where(Document.id == doc_id)
+            if user_id is not None:
+                statement = statement.where(Document.user_id == user_id)
+            await session.execute(statement.values(**values))
             await session.commit()
 
             document = await self.get_document(doc_id)
@@ -119,9 +194,463 @@ class DatabaseService:
                 raise LookupError(f"Document {doc_id} not found")
             return document
 
+    async def update_document_storage(
+        self,
+        doc_id: UUID,
+        user_id: UUID,
+        object_key: str,
+        file_size_bytes: int,
+    ) -> None:
+        async with self.db.session() as session:
+            await session.execute(
+                update(Document)
+                .where(Document.id == doc_id)
+                .where(Document.user_id == user_id)
+                .values(
+                    object_key=object_key,
+                    file_size_bytes=file_size_bytes,
+                    updated_at=datetime.utcnow(),
+                )
+            )
+            await session.commit()
+
+    async def list_user_documents(
+        self,
+        user_id: UUID,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        status: str | None = None,
+        ingestion_status: str | None = None,
+        include_deleted: bool = False,
+    ) -> tuple[List[Document], int]:
+        """Return paginated documents owned by one user."""
+        async with self.db.session() as session:
+            filters = [Document.user_id == user_id]
+            if not include_deleted:
+                filters.append(Document.deleted_at.is_(None))
+            if status:
+                filters.append(Document.deletion_status == status)
+            if ingestion_status:
+                filters.append(Document.ingestion_status == ingestion_status)
+            total = await session.scalar(
+                select(func.count()).select_from(Document).where(*filters)
+            )
+            result = await session.execute(
+                select(Document)
+                .where(*filters)
+                .order_by(Document.created_at.desc())
+                .limit(max(1, min(limit, 200)))
+                .offset(max(0, offset))
+            )
+            return list(result.scalars().all()), int(total or 0)
+
+    async def get_user_document_any_status(
+        self, doc_id: UUID, user_id: UUID
+    ) -> Optional[Document]:
+        async with self.db.session() as session:
+            result = await session.execute(
+                select(Document)
+                .where(Document.id == doc_id)
+                .where(Document.user_id == user_id)
+            )
+            return result.scalar_one_or_none()
+
+    async def get_user_storage_usage(self, user_id: UUID) -> dict[str, int]:
+        async with self.db.session() as session:
+            result = await session.execute(
+                select(
+                    func.count(Document.id),
+                    func.coalesce(func.sum(Document.file_size_bytes), 0),
+                ).where(Document.user_id == user_id)
+                .where(Document.deleted_at.is_(None))
+            )
+            count, total_bytes = result.one()
+            return {"document_count": int(count or 0), "total_bytes": int(total_bytes or 0)}
+
+    async def mark_document_deletion_pending(
+        self, doc_id: UUID, user_id: UUID
+    ) -> Optional[Document]:
+        async with self.db.session() as session:
+            result = await session.execute(
+                select(Document)
+                .where(Document.id == doc_id)
+                .where(Document.user_id == user_id)
+                .where(Document.deleted_at.is_(None))
+                .with_for_update()
+            )
+            document = result.scalar_one_or_none()
+            if document is None:
+                return None
+            if document.deletion_status == "active":
+                document.deletion_status = "deletion_pending"
+                document.deleted_at = datetime.utcnow()
+                document.updated_at = datetime.utcnow()
+                await session.commit()
+            await session.refresh(document)
+            return document
+
+    async def set_deletion_status(
+        self, doc_id: UUID, user_id: UUID, status: str
+    ) -> None:
+        async with self.db.session() as session:
+            await session.execute(
+                update(Document)
+                .where(Document.id == doc_id)
+                .where(Document.user_id == user_id)
+                .values(deletion_status=status, updated_at=datetime.utcnow())
+            )
+            await session.commit()
+
+    # ============ CLEANUP JOBS ============
+    async def create_cleanup_job(
+        self,
+        *,
+        user_id: UUID,
+        document_id: UUID | None,
+        kind: str = "document",
+        max_attempts: int = 10,
+    ) -> CleanupJob:
+        async with self.db.session() as session:
+            existing = await session.execute(
+                select(CleanupJob)
+                .where(CleanupJob.user_id == user_id)
+                .where(CleanupJob.kind == kind)
+                .where(
+                    CleanupJob.document_id.is_(document_id)
+                    if document_id is None
+                    else CleanupJob.document_id == document_id
+                )
+                .where(CleanupJob.status.in_(["pending", "in_progress", "failed"]))
+                .order_by(CleanupJob.created_at.desc())
+                .limit(1)
+            )
+            job = existing.scalar_one_or_none()
+            if job is not None:
+                return job
+
+            job = CleanupJob(
+                user_id=user_id,
+                document_id=document_id,
+                kind=kind,
+                status="pending",
+                max_attempts=max_attempts,
+            )
+            session.add(job)
+            await session.commit()
+            await session.refresh(job)
+            return job
+
+    async def get_cleanup_job(self, job_id: UUID) -> Optional[CleanupJob]:
+        async with self.db.session() as session:
+            result = await session.execute(
+                select(CleanupJob).where(CleanupJob.id == job_id)
+            )
+            return result.scalar_one_or_none()
+
+    async def list_due_cleanup_jobs(self, limit: int = 20) -> List[CleanupJob]:
+        async with self.db.session() as session:
+            result = await session.execute(
+                select(CleanupJob)
+                .where(
+                    (
+                        (CleanupJob.status == "pending")
+                        & (
+                            CleanupJob.next_attempt_at.is_(None)
+                            | (CleanupJob.next_attempt_at <= datetime.utcnow())
+                        )
+                    )
+                    | (
+                        (CleanupJob.status == "failed")
+                        & CleanupJob.next_attempt_at.is_not(None)
+                        & (CleanupJob.next_attempt_at <= datetime.utcnow())
+                    )
+                )
+                .order_by(CleanupJob.created_at)
+                .limit(limit)
+            )
+            return list(result.scalars().all())
+
+    async def claim_cleanup_job(
+        self,
+        job_id: UUID,
+        *,
+        lease_seconds: int = 300,
+        force: bool = False,
+    ) -> Optional[CleanupJob]:
+        """Atomically claim one due job; return None when it is not claimable.
+
+        ``updated_at`` acts as the lease timestamp. A crash leaves the row
+        ``in_progress`` until the lease expires, at which point another worker
+        can reclaim it. ``force`` is used by manual/background-task processing
+        to run a retry immediately; scheduled workers leave it false and honor
+        ``next_attempt_at``.
+        """
+        async with self.db.session() as session:
+            result = await session.execute(
+                text(
+                    """
+                    UPDATE cleanup_jobs
+                    SET status = 'in_progress',
+                        attempts = attempts + 1,
+                        updated_at = timezone('utc', now())
+                    WHERE id = :job_id
+                      AND (
+                        (
+                          status = 'pending'
+                          AND attempts < max_attempts
+                          AND (
+                            :force
+                            OR next_attempt_at IS NULL
+                            OR next_attempt_at <= timezone('utc', now())
+                          )
+                        )
+                        OR (
+                          status = 'failed'
+                          AND attempts < max_attempts
+                          AND (
+                            :force
+                            OR (
+                              next_attempt_at IS NOT NULL
+                              AND next_attempt_at <= timezone('utc', now())
+                            )
+                          )
+                        )
+                        OR (
+                          status = 'in_progress'
+                          AND attempts < max_attempts
+                          AND updated_at <=
+                            timezone('utc', now())
+                            - make_interval(secs => :lease_seconds)
+                        )
+                      )
+                    RETURNING id
+                    """
+                ),
+                {
+                    "job_id": job_id,
+                    "lease_seconds": int(lease_seconds),
+                    "force": bool(force),
+                },
+            )
+            claimed_id = result.scalar_one_or_none()
+            if claimed_id is None:
+                return None
+            await session.commit()
+            job = await session.get(CleanupJob, claimed_id)
+            return job
+
+    async def claim_due_cleanup_jobs(
+        self, limit: int = 20, *, lease_seconds: int = 300
+    ) -> List[CleanupJob]:
+        """Claim a batch of due/stale jobs without double-processing."""
+        if limit <= 0:
+            return []
+        async with self.db.session() as session:
+            result = await session.execute(
+                text(
+                    """
+                    WITH candidates AS (
+                      SELECT id
+                      FROM cleanup_jobs
+                      WHERE (
+                          status = 'pending'
+                          AND (
+                            next_attempt_at IS NULL
+                            OR next_attempt_at <= timezone('utc', now())
+                          )
+                        )
+                        OR (
+                          status = 'failed'
+                          AND next_attempt_at IS NOT NULL
+                          AND next_attempt_at <= timezone('utc', now())
+                        )
+                        OR (
+                          status = 'in_progress'
+                          AND attempts < max_attempts
+                          AND updated_at <=
+                            timezone('utc', now())
+                            - make_interval(secs => :lease_seconds)
+                        )
+                      ORDER BY created_at
+                      FOR UPDATE SKIP LOCKED
+                      LIMIT :limit
+                    )
+                    UPDATE cleanup_jobs job
+                    SET status = 'in_progress',
+                        attempts = attempts + 1,
+                        updated_at = timezone('utc', now())
+                    FROM candidates
+                    WHERE job.id = candidates.id
+                    RETURNING job.id
+                    """
+                ),
+                {"limit": int(limit), "lease_seconds": int(lease_seconds)},
+            )
+            claimed_ids = [row[0] for row in result.all()]
+            if not claimed_ids:
+                return []
+            await session.commit()
+            jobs = await session.execute(
+                select(CleanupJob)
+                .where(CleanupJob.id.in_(claimed_ids))
+                .order_by(CleanupJob.created_at)
+            )
+            return list(jobs.scalars().all())
+
+    async def touch_cleanup_job(self, job_id: UUID) -> None:
+        """Renew the in-progress lease while a long cleanup step is running.
+
+        Lease timestamps use the database clock so renewal is monotonic even
+        when an application host's clock drifts from PostgreSQL's.
+        """
+        async with self.db.session() as session:
+            await session.execute(
+                text(
+                    """
+                    UPDATE cleanup_jobs
+                    SET updated_at = timezone('utc', now())
+                    WHERE id = :job_id
+                      AND status = 'in_progress'
+                    """
+                ),
+                {"job_id": job_id},
+            )
+            await session.commit()
+
+    async def reap_exhausted_cleanup_jobs(
+        self, *, lease_seconds: int = 300
+    ) -> int:
+        """Fail stale jobs that used their whole retry budget while leased.
+
+        A crash on the final attempt would otherwise leave a row ``in_progress``
+        forever. Such a job must not run again, but it must become observable as
+        failed rather than disappearing from every due-job query.
+        """
+        async with self.db.session() as session:
+            result = await session.execute(
+                text(
+                    """
+                    WITH reaped AS (
+                      UPDATE cleanup_jobs
+                      SET status = 'failed',
+                          last_error = COALESCE(
+                            last_error,
+                            'Retry budget exhausted after worker lease.'
+                          ),
+                          updated_at = timezone('utc', now())
+                      WHERE status = 'in_progress'
+                        AND attempts >= max_attempts
+                        AND updated_at <=
+                          timezone('utc', now())
+                          - make_interval(secs => :lease_seconds)
+                      RETURNING document_id, user_id
+                    ),
+                    documents_failed AS (
+                      UPDATE documents document
+                      SET deletion_status = 'cleanup_failed',
+                          updated_at = timezone('utc', now())
+                      FROM reaped
+                      WHERE reaped.document_id IS NOT NULL
+                        AND document.id = reaped.document_id
+                        AND document.user_id = reaped.user_id
+                        AND document.deletion_status <> 'deleted'
+                      RETURNING document.id
+                    )
+                    SELECT count(*) FROM reaped
+                    """
+                ),
+                {"lease_seconds": int(lease_seconds)},
+            )
+            reaped_count = int(result.scalar_one() or 0)
+            if reaped_count:
+                await session.commit()
+            return reaped_count
+
+    async def update_cleanup_job(
+        self,
+        job_id: UUID,
+        *,
+        status: str,
+        error: str | None = None,
+        next_attempt_at: datetime | None = None,
+        clear_next_attempt: bool = False,
+        increment_attempts: bool = False,
+    ) -> None:
+        async with self.db.session() as session:
+            values: dict = {
+                "status": status,
+                "updated_at": datetime.utcnow(),
+            }
+            if error is not None:
+                values["last_error"] = error
+            if clear_next_attempt:
+                values["next_attempt_at"] = None
+            elif next_attempt_at is not None:
+                values["next_attempt_at"] = next_attempt_at
+            if status == "completed":
+                values["completed_at"] = datetime.utcnow()
+            if increment_attempts:
+                job = await session.get(CleanupJob, job_id)
+                if job is not None:
+                    values["attempts"] = job.attempts + 1
+            await session.execute(
+                update(CleanupJob).where(CleanupJob.id == job_id).values(**values)
+            )
+            await session.commit()
+
+    async def list_user_documents_for_cleanup(self, user_id: UUID) -> List[Document]:
+        async with self.db.session() as session:
+            result = await session.execute(
+                select(Document)
+                .where(Document.user_id == user_id)
+                .where(Document.deleted_at.is_(None))
+                .order_by(Document.created_at)
+            )
+            return list(result.scalars().all())
+
+    # ============ AUDIT ============
+    async def add_audit_log(
+        self,
+        *,
+        user_id: UUID | None,
+        action: str,
+        resource_type: str | None = None,
+        resource_id: UUID | None = None,
+        details: dict | None = None,
+        ip_address: str | None = None,
+        user_agent: str | None = None,
+    ) -> None:
+        async with self.db.session() as session:
+            session.add(
+                AuditLog(
+                    user_id=user_id,
+                    action=action,
+                    resource_type=resource_type,
+                    resource_id=resource_id,
+                    details=details or {},
+                    ip_address=ip_address,
+                    user_agent=user_agent,
+                )
+            )
+            await session.commit()
+
     async def get_document(self, doc_id: UUID) -> Optional[Document]:
         async with self.db.session() as session:
             result = await session.execute(select(Document).where(Document.id == doc_id))
+            return result.scalar_one_or_none()
+
+    async def get_document_for_user(
+        self, doc_id: UUID, user_id: UUID
+    ) -> Optional[Document]:
+        """Return a live document only when it belongs to the given user."""
+        async with self.db.session() as session:
+            result = await session.execute(
+                select(Document)
+                .where(Document.id == doc_id)
+                .where(Document.user_id == user_id)
+                .where(Document.deleted_at.is_(None))
+            )
             return result.scalar_one_or_none()
 
     async def get_user_documents(self, user_id: UUID) -> List[Document]:
@@ -133,14 +662,19 @@ class DatabaseService:
             return result.scalars().all()
 
     async def get_document_by_checksum(self, user_id: UUID, checksum_sha256: str) -> Optional[Document]:
-        """Return an existing live document with the same content checksum."""
+        """Return the best live document with the same content checksum.
+
+        Legacy duplicate rows may have a newer failed upload alongside an
+        older completed one, so status and chunk count take precedence over
+        creation time.
+        """
         async with self.db.session() as session:
             result = await session.execute(
                 select(Document)
                 .where(Document.user_id == user_id)
                 .where(Document.checksum_sha256 == checksum_sha256)
                 .where(Document.deleted_at.is_(None))
-                .order_by(Document.created_at.desc())
+                .order_by(*self._document_preference())
                 .limit(1)
             )
             return result.scalar_one_or_none()
@@ -178,7 +712,9 @@ class DatabaseService:
 
             chunk_ids = [value["chunk_id"] for value in values]
             result = await session.execute(
-                select(DocumentChunk).where(DocumentChunk.chunk_id.in_(chunk_ids))
+                select(DocumentChunk)
+                .where(DocumentChunk.document_id == doc_id)
+                .where(DocumentChunk.chunk_id.in_(chunk_ids))
             )
             return list(result.scalars().all())
 

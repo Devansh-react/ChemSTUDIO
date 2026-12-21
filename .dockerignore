@@ -1,0 +1,52 @@
+# Secrets and local environment files must never enter the image build context.
+.env
+.env.*
+**/.env
+**/.env.*
+*.pem
+credentials.json
+secrets/
+
+# Version control, CI, and editor configuration.
+.git
+.gitignore
+.github
+.vscode
+.idea
+
+# Python environments and caches.
+.venv
+venv
+ENV
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.coverage
+.coverage.*
+htmlcov
+
+# Local generated data, logs, and rollout artifacts.
+database/chroma
+database/uploads
+database/bm25_index.json
+database/DATABASE_DESIGN.md
+database/CHEM_PROCESS_STUDIO_DATABASE_DESIGN.md
+database/docker-compose.yml
+uploads
+models
+test-results
+logs
+*.log
+
+# Tests, docs, frontend, and large repository-only assets.
+tests
+docs
+frontend
+skills
+V2.source_documentation
+*.pdf
+*.png
+Readme.MD
+PHASE_*.md

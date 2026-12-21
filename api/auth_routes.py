@@ -4,19 +4,37 @@ Authentication Routes: Register, Login, Logout, API Key Management
 from datetime import datetime, timezone, timedelta
 from uuid import uuid4
 import hashlib
+import hmac
 import secrets
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
 
-from database.database import Database
+from database.database import Database, get_database
 from database.models import User, ApiKey
 from database.service import DatabaseService
-from api.auth import hash_api_key, get_current_user
+from api.auth import hash_api_key, get_api_key_record, get_current_user
+from middleware.rate_limit import (
+    check_login_allowed,
+    clear_login_failures,
+    client_identity,
+    record_login_failure,
+)
+from services.document_cleanup_service import DocumentCleanupService
 
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+
+DEFAULT_API_KEY_SCOPES = [
+    "predict",
+    "validate",
+    "explain",
+    "documents:read",
+    "documents:write",
+]
 
 
 # Request/Response Models
@@ -63,20 +81,43 @@ class LoginResponse(BaseModel):
 
 
 # Password hashing
+_password_hasher = PasswordHasher()
+
+
 def hash_password(password: str) -> str:
-    """Hash password using SHA256 with salt (use bcrypt in production)."""
-    salt = secrets.token_hex(16)
-    pwd_hash = hashlib.sha256((password + salt).encode()).hexdigest()
-    return f"{salt}:{pwd_hash}"
+    """Hash a password with Argon2id."""
+    return _password_hasher.hash(password)
 
 
 def verify_password(password: str, stored_hash: str) -> bool:
-    """Verify password against stored hash."""
+    """Verify an Argon2 hash or a legacy salted-SHA256 hash."""
+    if not stored_hash:
+        return False
+
+    if stored_hash.startswith("$argon2"):
+        try:
+            return _password_hasher.verify(stored_hash, password)
+        except (InvalidHashError, VerificationError):
+            return False
+
+    # Legacy format: "<salt>:<sha256(password + salt)>". Keep this only to
+    # migrate existing users; all newly stored hashes use Argon2id.
     try:
-        salt, pwd_hash = stored_hash.split(":")
-        return hashlib.sha256((password + salt).encode()).hexdigest() == pwd_hash
+        salt, pwd_hash = stored_hash.rsplit(":", 1)
     except ValueError:
         return False
+    actual_hash = hashlib.sha256((password + salt).encode()).hexdigest()
+    return hmac.compare_digest(actual_hash, pwd_hash)
+
+
+def password_needs_rehash(stored_hash: str) -> bool:
+    """Return True when a stored hash should be upgraded to Argon2id."""
+    if not stored_hash or not stored_hash.startswith("$argon2"):
+        return True
+    try:
+        return _password_hasher.check_needs_rehash(stored_hash)
+    except InvalidHashError:
+        return True
 
 
 def generate_api_key(prefix: str = "cs") -> tuple[str, str, str]:
@@ -129,7 +170,7 @@ async def register(request: RegisterRequest, db_service: DatabaseService = Depen
         key_prefix=key_prefix,
         key_hash=key_hash,
         name="Default API Key",
-        scopes=request.scopes if hasattr(request, 'scopes') else ["predict"],
+        scopes=list(DEFAULT_API_KEY_SCOPES),
     )
 
     return LoginResponse(
@@ -154,12 +195,20 @@ async def register(request: RegisterRequest, db_service: DatabaseService = Depen
 
 
 @router.post("/login", response_model=LoginResponse)
-async def login(request: LoginRequest, db_service: DatabaseService = Depends(get_db_service)):
+async def login(
+    request: LoginRequest,
+    http_request: Request,
+    db_service: DatabaseService = Depends(get_db_service),
+):
     """
     Login with email/password, returns a new API key.
     """
+    identity = f"{request.email.lower()}|{client_identity(http_request)}"
+    await check_login_allowed(identity)
+
     user = await db_service.get_user_by_email(request.email)
     if not user:
+        await record_login_failure(identity)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password"
@@ -172,9 +221,17 @@ async def login(request: LoginRequest, db_service: DatabaseService = Depends(get
         )
 
     if not verify_password(request.password, user.hashed_password or ""):
+        await record_login_failure(identity)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password"
+        )
+
+    await clear_login_failures(identity)
+
+    if password_needs_rehash(user.hashed_password or ""):
+        await db_service.update_user_password_hash(
+            user.id, hash_password(request.password)
         )
 
     # Generate new API key for this session
@@ -184,7 +241,7 @@ async def login(request: LoginRequest, db_service: DatabaseService = Depends(get
         key_prefix=key_prefix,
         key_hash=key_hash,
         name=f"Session key - {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M')}",
-        scopes=["predict", "validate", "explain"],
+        scopes=list(DEFAULT_API_KEY_SCOPES),
     )
 
     return LoginResponse(
@@ -210,25 +267,21 @@ async def login(request: LoginRequest, db_service: DatabaseService = Depends(get
 
 @router.post("/logout")
 async def logout(
-    current_user: User = Depends(get_current_user),
+    api_key_record: ApiKey = Depends(get_api_key_record),
     db_service: DatabaseService = Depends(get_db_service),
 ):
-    """
-    Logout: revoke all API keys for the current user (or just the current one).
-    For simplicity, we revoke all keys. In production, track which key was used.
-    """
-    # Get all API keys for user and revoke them
+    """Revoke only the API key used to authenticate this request."""
     async with db_service.db.session() as session:
         from sqlalchemy import update
         await session.execute(
             update(ApiKey)
-            .where(ApiKey.user_id == current_user.id)
+            .where(ApiKey.id == api_key_record.id)
             .where(ApiKey.revoked_at.is_(None))
             .values(revoked_at=datetime.now(timezone.utc))
         )
         await session.commit()
 
-    return {"message": "Logged out successfully. All API keys revoked."}
+    return {"message": "Logged out successfully. Current API key revoked."}
 
 
 @router.post("/api-keys", response_model=ApiKeyResponse)
@@ -335,3 +388,31 @@ async def get_current_user_info(current_user: User = Depends(get_current_user)):
         is_active=current_user.is_active,
         created_at=current_user.created_at,
     )
+
+
+@router.delete("/me", status_code=status.HTTP_202_ACCEPTED)
+async def delete_current_user(
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(get_current_user),
+):
+    """Deactivate the account and schedule user-scoped document cleanup.
+
+    The account row is retained in a deactivated, non-authenticatable state
+    while retryable cleanup jobs remove chunks, embeddings, pages, manifests,
+    and files. This avoids orphaning workflow-history references that still
+    point at soft-deleted documents.
+    """
+    cleanup = DocumentCleanupService(get_database())
+    jobs = await cleanup.schedule_user_deletion(current_user.id)
+    if background_tasks is not None:
+        for job in jobs:
+            background_tasks.add_task(cleanup.process_job, job.id)
+    return {
+        "user_id": str(current_user.id),
+        "status": "deletion_pending",
+        "cleanup_job_ids": [str(job.id) for job in jobs],
+        "message": (
+            "Account deactivated. Document cleanup is scheduled and retryable; "
+            "the account record is retained until cleanup obligations complete."
+        ),
+    }
