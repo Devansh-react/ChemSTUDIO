@@ -3,7 +3,6 @@ from dataclasses import dataclass
 from utils.schema import ReactionState as State
 
 from tools.chemistry.RDKit_tool import (
-    validate_reaction_product,
     validate_smiles,
 )
 
@@ -70,30 +69,30 @@ def verifier_agent(state: State):
     )
 
     # ==========================
-    # Reaction-level Validation
+    # Candidate Validation (ReactionT5v2 path)
     # ==========================
     metadata = state.get("prediction_metadata") or {}
-    substrate_smiles = state.get("canonical_smiles") or state.get("smiles", "")
-    model_reactants = (
-        metadata.get("model_reactants")
-        or substrate_smiles
+    candidate_validation = metadata.get("candidate_validation") or {}
+
+    # The selected candidate has already passed validate_candidate() in
+    # _postprocess_t5v2(). Use that structural validation result instead of
+    # validate_reaction_product(), which imposes carbon-count and atom-count
+    # restrictions inappropriate across reaction types.
+    candidate_passed_valid = not candidate_validation.get(
+        "no_valid_candidate", True
     )
 
-    reaction_result = validate_reaction_product(
-        substrate_smiles,
-        output,
-        state.get("conditions", {}),
-        state.get("mechanism"),
-        model_reactants,
-    )
+    # When candidate validation metadata is not available (legacy mode),
+    # fall back to RDKit SMILES validation only.
+    if "candidate_validation" not in metadata:
+        candidate_passed_valid = validation.smiles_validation
 
-    reaction_valid = reaction_result.get("is_valid", False)
+    reaction_valid = candidate_passed_valid
 
     if not reaction_valid:
-        for reason in reaction_result.get("reasons", []):
-            warning = f"Product validation failed: {reason}."
-            if warning not in warnings:
-                warnings.append(warning)
+        warning = "Product validation failed: no chemically valid candidate."
+        if warning not in warnings:
+            warnings.append(warning)
 
     # ==========================
     # Context Validation

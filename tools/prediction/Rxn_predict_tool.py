@@ -14,6 +14,7 @@ from tools.chemistry.reagent_resolver import (
     build_model_reactants,
     collect_reagent_smiles,
 )
+from tools.prediction.candidate_validator import validate_candidates
 from tools.prediction.reaction_t5v2_adapter import (
     PredictionAPIError,
     PredictionConnectionError,
@@ -85,13 +86,16 @@ class ReactionPredictor:
     ✓ Build prediction payload
     ✓ Call deployed model API
     ✓ Parse API response
+    ✓ Validate candidates chemically (RDKit parsing, canonicalization,
+      reactant duplicate detection)
+    ✓ Canonicalize and deduplicate candidate products
+    ✓ Select the best chemically valid candidate
     ✓ Return standardized prediction object
 
     Does NOT
     --------
-    ✗ Validate SMILES
-    ✗ Canonicalize molecules
-    ✗ Verify chemistry
+    ✗ Introduce carbon-count or atom-count rejection rules
+    ✗ Implement ProductRanker or dynamic ranking
     ✗ Explain mechanisms
     ✗ Retrieve literature
     """
@@ -461,9 +465,21 @@ class ReactionPredictor:
                 }
             )
 
-        # The model-service rank order selects the legacy single prediction.
-        # No chemical/relevance ranking is performed in Phase 1.
-        selected = min(normalized, key=lambda item: item["model_rank"])
+        # Phase 2: Validate candidates chemically, canonicalize, deduplicate,
+        # and select the best chemically valid candidate.
+        reactants = (
+            self.request.get("original_smiles")
+            or self.request.get("canonical_smiles")
+            or ""
+        )
+        validation_result = validate_candidates(normalized, reactants)
+
+        if validation_result["no_valid_candidate"]:
+            raise PredictionAPIError(
+                "No chemically valid candidate was returned by the model."
+            )
+
+        selected = validation_result["selected_candidate"]
         response_metadata = model_output.get("metadata")
         if not isinstance(response_metadata, dict):
             response_metadata = {}
@@ -483,12 +499,29 @@ class ReactionPredictor:
             ),
             "resolved_reagents": self.resolved_reagents,
             "task": model_output.get("task"),
-            "candidates": normalized,
+            "candidates": validation_result["candidates"],
             "candidate_count": response_metadata.get(
                 "candidate_count", len(normalized)
             ),
             "selected_model_rank": selected["model_rank"],
             "selected_model_score": selected["model_score"],
+            "candidates_validated": len(
+                validation_result["valid_candidates"]
+            ),
+            "candidates_invalid": len(
+                validation_result["invalid_candidates"]
+            ),
+            "candidates_duplicate": sum(
+                1
+                for c in validation_result["candidates"]
+                if c.get("is_duplicate")
+            ),
+            "candidate_validation": {
+                "no_valid_candidate": validation_result[
+                    "no_valid_candidate"
+                ],
+                "duplicate_groups": validation_result["duplicate_groups"],
+            },
         }
 
         return {
@@ -497,7 +530,7 @@ class ReactionPredictor:
             "confidence": None,
             "mechanism": self.request.get("mechanism"),
             "error": None,
-            "candidates": normalized,
+            "candidates": validation_result["candidates"],
             "prediction_metadata": metadata,
         }
 

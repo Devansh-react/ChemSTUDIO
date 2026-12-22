@@ -152,10 +152,16 @@ def test_reaction_predictor_routes_t5v2_requests_and_preserves_candidates(
         assert result["prediction"] == "N#CCC"
         assert result["confidence"] is None
         assert result["mechanism"] is None
-        assert result["candidates"] == [
-            {"model_rank": 2, "smiles": "CC=O", "model_score": -2.3},
-            {"model_rank": 1, "smiles": "N#CCC", "model_score": -0.4},
-        ]
+        # Candidates are now enhanced with validation results.
+        assert len(result["candidates"]) == 2
+        assert result["candidates"][0]["model_rank"] == 2
+        assert result["candidates"][0]["smiles"] == "CC=O"
+        assert result["candidates"][0]["model_score"] == -2.3
+        assert result["candidates"][0]["chemical_valid"] is True
+        assert result["candidates"][1]["model_rank"] == 1
+        assert result["candidates"][1]["smiles"] == "N#CCC"
+        assert result["candidates"][1]["model_score"] == -0.4
+        assert result["candidates"][1]["chemical_valid"] is True
         metadata = result["prediction_metadata"]
         assert metadata["model"] == "ReactionT5v2-base"
         assert metadata["task"] == "forward"
@@ -164,6 +170,9 @@ def test_reaction_predictor_routes_t5v2_requests_and_preserves_candidates(
         assert metadata["selected_model_rank"] == 1
         assert metadata["selected_model_score"] == -0.4
         assert metadata["model_reactants"] == "CCBr.[Na+].[C-]#N"
+        assert metadata["candidates_validated"] == 2
+        assert metadata["candidates_invalid"] == 0
+        assert metadata["candidates_duplicate"] == 0
 
         call = mock_session.post.call_args
         assert call.args[0] == f"{ENDPOINT}/predict/forward"
