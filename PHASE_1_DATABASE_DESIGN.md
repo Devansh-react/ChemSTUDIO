@@ -106,9 +106,10 @@ class PredictionCandidate(Base):
     __tablename__ = "prediction_candidates"
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
+    # Foreign key is defined exactly once, through the named
+    # ForeignKeyConstraint in __table_args__ below (not inline ForeignKey).
     prediction_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("predictions.id", ondelete="CASCADE"),
         nullable=False,
     )
     model_rank: Mapped[int] = mapped_column(nullable=False)
@@ -238,7 +239,7 @@ Raw model predictions may contain two different strings that RDKit canonicalizes
 - `predictions.prediction` remains the existing authoritative single-product string. It is **not** removed, renamed, or made nullable.
 - When Phase 2 persists candidates, the selected candidate has `is_selected = TRUE`, and its `product_smiles` must equal `predictions.prediction`. `canonical_smiles` may additionally hold the RDKit-normalized representation.
 - Because existing `predictions` rows have no candidate rows, readers must treat a missing selected candidate as valid legacy data and use `predictions.prediction` as the source of truth.
-- Selection changes (for example a Phase 2/3 selection action) update `is_selected` and `predictions.prediction` in the **same transaction** so the two representations cannot diverge. Update the old selected row to `FALSE` before setting the new row to `TRUE` so the partial unique index is satisfied transactionally.
+- Selection changes (for example a Phase 2/3 selection action) update `is_selected` and `predictions.prediction` in the **same transaction** so the two representations cannot diverge. The selecting transaction must lock the parent `predictions` row with `FOR UPDATE` to serialize concurrent selections, verify that the candidate belongs to that prediction and passed chemical validation (`chemical_valid IS TRUE` and a non-null `canonical_smiles`), clear the previous selected row, set the new row to `TRUE`, verify both the candidate update and the `predictions` update affected exactly one row, and roll back on any failure. See the safe selection transaction in Section 9.
 - The existing `predictions.confidence` column remains untouched and is not populated from `model_score`; ReactionT5v2 scores are raw model scores, not calibrated probabilities.
 
 ---
@@ -441,32 +442,123 @@ GROUP BY canonical_smiles
 HAVING COUNT(*) > 1;
 ```
 
-Selection update transaction (keeps `predictions.prediction` synchronized):
+### Selection update transaction (atomic, validated, and concurrency-safe)
+
+Selecting a candidate must not trust caller-supplied IDs blindly. The transaction below locks the parent prediction row first, which serializes concurrent selection requests for the same prediction, then validates the candidate, changes `is_selected`, and synchronizes `predictions.prediction` in the same transaction. Any validation failure, row-count mismatch, or exception aborts and rolls back every change.
+
+Use a PostgreSQL function (or an application transaction executing the same statements and checking the same row counts):
+
+```sql
+CREATE OR REPLACE FUNCTION select_prediction_candidate(
+    p_prediction_id UUID,
+    p_candidate_id UUID
+)
+RETURNS TABLE (
+    prediction_id UUID,
+    candidate_id UUID,
+    selected_product TEXT
+)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_product_smiles TEXT;
+    v_rows_cleared INTEGER;
+    v_rows_updated INTEGER;
+BEGIN
+    -- Lock the parent row for the whole selection transaction. Concurrent
+    -- selections for this prediction wait here, then observe the previously
+    -- committed selection before changing it.
+    PERFORM 1
+    FROM predictions AS p
+    WHERE p.id = p_prediction_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'prediction % not found', p_prediction_id
+            USING ERRCODE = 'P0002';
+    END IF;
+
+    -- Verify the candidate belongs to this prediction and passed chemical
+    -- validation. canonical_smiles is non-null only for validated candidates.
+    SELECT c.product_smiles
+    INTO v_product_smiles
+    FROM prediction_candidates AS c
+    WHERE c.id = p_candidate_id
+      AND c.prediction_id = p_prediction_id
+      AND c.chemical_valid IS TRUE
+      AND c.canonical_smiles IS NOT NULL
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION
+            'candidate % is not a chemically valid candidate for prediction %',
+            p_candidate_id, p_prediction_id
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    -- Clear any previous selection. The partial unique index guarantees at
+    -- most one selected row; treat a larger affected count as corruption.
+    UPDATE prediction_candidates AS c
+    SET is_selected = FALSE
+    WHERE c.prediction_id = p_prediction_id
+      AND c.is_selected IS TRUE;
+    GET DIAGNOSTICS v_rows_cleared = ROW_COUNT;
+    IF v_rows_cleared > 1 THEN
+        RAISE EXCEPTION 'prediction % has multiple selected candidates',
+            p_prediction_id
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    -- Select the requested candidate and require exactly one affected row.
+    UPDATE prediction_candidates AS c
+    SET is_selected = TRUE
+    WHERE c.id = p_candidate_id
+      AND c.prediction_id = p_prediction_id
+      AND c.chemical_valid IS TRUE
+      AND c.canonical_smiles IS NOT NULL;
+    GET DIAGNOSTICS v_rows_updated = ROW_COUNT;
+    IF v_rows_updated <> 1 THEN
+        RAISE EXCEPTION
+            'expected exactly one candidate row to be selected, updated %',
+            v_rows_updated
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    -- Synchronize the legacy authoritative single-product column in the same
+    -- transaction and require exactly one affected prediction row.
+    UPDATE predictions AS p
+    SET prediction = v_product_smiles
+    WHERE p.id = p_prediction_id;
+    GET DIAGNOSTICS v_rows_updated = ROW_COUNT;
+    IF v_rows_updated <> 1 THEN
+        RAISE EXCEPTION
+            'expected exactly one prediction row to be updated, updated %',
+            v_rows_updated
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    RETURN QUERY SELECT p_prediction_id, p_candidate_id, v_product_smiles;
+END;
+$$;
+```
+
+Call the function inside one transaction and commit only after it succeeds (or let the driver's transaction context commit on success and roll back on exception):
 
 ```sql
 BEGIN;
-
-UPDATE prediction_candidates
-SET is_selected = FALSE
-WHERE prediction_id = :prediction_id
-  AND is_selected IS TRUE;
-
-UPDATE prediction_candidates
-SET is_selected = TRUE
-WHERE prediction_id = :prediction_id
-  AND id = :candidate_id;
-
-UPDATE predictions
-SET prediction = (
-    SELECT product_smiles
-    FROM prediction_candidates
-    WHERE id = :candidate_id
-      AND prediction_id = :prediction_id
-)
-WHERE id = :prediction_id;
-
+SELECT * FROM select_prediction_candidate(:prediction_id, :candidate_id);
 COMMIT;
+-- On any raised exception or failed validation: ROLLBACK; never commit partial writes.
 ```
+
+Safety requirements for any equivalent application/ORM implementation:
+
+1. **Belongs to prediction:** Filter by both `id = :candidate_id` and `prediction_id = :prediction_id`; a candidate owned by another prediction must be rejected.
+2. **Passed chemical validation:** Require `chemical_valid IS TRUE` (and a non-null `canonical_smiles`) before selection; never select an unvalidated or invalid candidate.
+3. **Exact row counts:** Clearing the previous selection affects `0` or `1` rows; the target candidate update and the `predictions.prediction` update must each affect exactly `1` row, otherwise raise an error and roll back.
+4. **Atomic synchronization:** Update `is_selected` and `predictions.prediction` in the same database transaction; never commit one without the other.
+5. **Concurrency:** Lock the parent `predictions` row with `FOR UPDATE` before touching candidate flags so concurrent selection requests for the same prediction serialize in a consistent lock order (parent prediction first, then candidate rows). The partial unique index `idx_prediction_candidates_selected` remains a database backstop; retry transient serialization/deadlock failures only after a full rollback.
+6. **Rollback:** Any exception, missing prediction, wrong-owner candidate, invalid candidate, or unexpected row count must abort/roll back the entire transaction; callers must not swallow the error or commit a partial selection.
 
 ---
 

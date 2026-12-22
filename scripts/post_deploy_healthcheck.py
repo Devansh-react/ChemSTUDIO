@@ -3,9 +3,9 @@
 The script uses only the Python standard library so it can run from a small
 CI job without installing application dependencies. It probes:
 
-* ``GET /health/live`` - application liveness
-* ``GET /health/db`` - readiness / PostgreSQL + pgvector connectivity
-* ``GET /health`` - API, database, and ReactionT5v2 model availability
+* ``GET /health/live`` - API-process liveness (never checks dependencies)
+* ``GET /health`` - application/dependency readiness (API, database, model)
+* ``GET /health/db`` - supplementary database/pgvector readiness details
 * ``GET /openapi.json`` - the authenticated ``POST /predict`` endpoint exists
 
 Failures are classified so operators can distinguish application
@@ -40,6 +40,12 @@ DEFAULT_INITIAL_DELAY = 2.0
 DEFAULT_MAX_DELAY = 30.0
 DEFAULT_BACKOFF_FACTOR = 2.0
 DEFAULT_TIMEOUT = 10.0
+
+# Health probe paths shared with deployment platform configuration docs.
+LIVENESS_PATH = "/health/live"
+READINESS_PATH = "/health"
+DATABASE_DETAILS_PATH = "/health/db"
+OPENAPI_PATH = "/openapi.json"
 
 
 @dataclass(frozen=True)
@@ -149,45 +155,59 @@ def _decode_json(body: bytes) -> Mapping[str, Any] | None:
 
 
 def _probe_liveness(base_url: str, timeout: float, http_get: HttpGet) -> AttemptCheck:
+    """Probe API-process liveness at GET /health/live."""
+
     try:
-        response = http_get(f"{base_url}/health/live", timeout)
+        response = http_get(f"{base_url}{LIVENESS_PATH}", timeout)
     except HttpGetError as exc:
-        return AttemptCheck(False, f"Application liveness request failed: {exc}")
+        return AttemptCheck(
+            False, f"API process liveness request failed: {exc}"
+        )
     if response.status != 200:
         return AttemptCheck(
             False,
-            "Application liveness returned a non-200 response.",
+            "API process liveness returned a non-200 response.",
             response.status,
         )
     payload = _decode_json(response.body)
     if payload is None:
         return AttemptCheck(
-            False, "Application liveness returned invalid JSON.", response.status
+            False,
+            "API process liveness returned invalid JSON.",
+            response.status,
         )
     if payload.get("status") != "ok" or payload.get("api") != "available":
         return AttemptCheck(
-            False, "Application liveness payload is not healthy.", response.status
+            False,
+            "API process liveness payload is not healthy.",
+            response.status,
         )
-    return AttemptCheck(True, "Application is live.", response.status)
+    return AttemptCheck(True, "API process is live.", response.status)
 
 
 def _probe_database(base_url: str, timeout: float, http_get: HttpGet) -> AttemptCheck:
+    """Probe supplementary database/pgvector details at GET /health/db."""
+
     try:
-        response = http_get(f"{base_url}/health/db", timeout)
+        response = http_get(f"{base_url}{DATABASE_DETAILS_PATH}", timeout)
     except HttpGetError as exc:
         return AttemptCheck(
-            False, f"Database readiness request failed: {exc}", None
+            False,
+            f"Database readiness details request failed: {exc}",
+            None,
         )
     if response.status != 200:
         return AttemptCheck(
             False,
-            "Database readiness endpoint returned a non-200 response.",
+            "Database readiness details endpoint returned a non-200 response.",
             response.status,
         )
     payload = _decode_json(response.body)
     if payload is None:
         return AttemptCheck(
-            False, "Database readiness returned invalid JSON.", response.status
+            False,
+            "Database readiness details returned invalid JSON.",
+            response.status,
         )
     if payload.get("available") is not True:
         return AttemptCheck(
@@ -195,19 +215,24 @@ def _probe_database(base_url: str, timeout: float, http_get: HttpGet) -> Attempt
             "Database is unavailable or pgvector readiness checks failed.",
             response.status,
         )
-    return AttemptCheck(True, "Database and pgvector are ready.", response.status)
+    return AttemptCheck(
+        True, "Database and pgvector details are ready.", response.status
+    )
 
 
 def _probe_dependencies(
     base_url: str, timeout: float, http_get: HttpGet
 ) -> tuple[AttemptCheck, str | None]:
-    """Return the dependency check, plus a more specific failure category."""
+    """Probe application/dependency readiness at GET /health.
+
+    Returns the readiness check, plus a more specific failure category.
+    """
 
     try:
-        response = http_get(f"{base_url}/health", timeout)
+        response = http_get(f"{base_url}{READINESS_PATH}", timeout)
     except HttpGetError as exc:
         return (
-            AttemptCheck(False, f"Dependency health request failed: {exc}"),
+            AttemptCheck(False, f"Readiness request failed: {exc}"),
             CATEGORY_APPLICATION,
         )
     payload = _decode_json(response.body)
@@ -215,7 +240,7 @@ def _probe_dependencies(
         return (
             AttemptCheck(
                 False,
-                "Dependency health returned invalid JSON.",
+                "Readiness check returned invalid JSON.",
                 response.status,
             ),
             CATEGORY_APPLICATION,
@@ -272,14 +297,14 @@ def _probe_dependencies(
         return (
             AttemptCheck(
                 False,
-                "Dependency health returned a non-200 response despite a "
+                "Readiness check returned a non-200 response despite a "
                 "healthy payload.",
                 response.status,
             ),
             CATEGORY_APPLICATION,
         )
     return (
-        AttemptCheck(True, "API, database, and ReactionT5v2 are available.", response.status),
+        AttemptCheck(True, "API, database, and ReactionT5v2 are ready.", response.status),
         None,
     )
 
@@ -288,7 +313,7 @@ def _probe_prediction_endpoint(
     base_url: str, timeout: float, http_get: HttpGet
 ) -> AttemptCheck:
     try:
-        response = http_get(f"{base_url}/openapi.json", timeout)
+        response = http_get(f"{base_url}{OPENAPI_PATH}", timeout)
     except HttpGetError as exc:
         return AttemptCheck(
             False, f"OpenAPI availability request failed: {exc}"
@@ -328,22 +353,26 @@ def check_once(
     if not liveness.ok:
         return False, CATEGORY_APPLICATION, liveness.detail, checks
 
-    database = _probe_database(base_url, timeout, http_get)
-    checks["readiness_database"] = database.as_dict()
-    if not database.ok:
-        return False, CATEGORY_DATABASE, database.detail, checks
-
-    dependencies, dependency_category = _probe_dependencies(
+    # /health is the application/dependency readiness endpoint: it returns 503
+    # unless the API, PostgreSQL, and ReactionT5v2 are all available.
+    readiness, readiness_category = _probe_dependencies(
         base_url, timeout, http_get
     )
-    checks["dependencies"] = dependencies.as_dict()
-    if not dependencies.ok:
+    checks["readiness"] = readiness.as_dict()
+    if not readiness.ok:
         return (
             False,
-            dependency_category or CATEGORY_APPLICATION,
-            dependencies.detail,
+            readiness_category or CATEGORY_APPLICATION,
+            readiness.detail,
             checks,
         )
+
+    # /health/db supplies additional PostgreSQL/pgvector/HNSW detail without
+    # replacing the primary /health readiness gate.
+    database = _probe_database(base_url, timeout, http_get)
+    checks["database_readiness_details"] = database.as_dict()
+    if not database.ok:
+        return False, CATEGORY_DATABASE, database.detail, checks
 
     prediction = _probe_prediction_endpoint(base_url, timeout, http_get)
     checks["prediction_endpoint"] = prediction.as_dict()

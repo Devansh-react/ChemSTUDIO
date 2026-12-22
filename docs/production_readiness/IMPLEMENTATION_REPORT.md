@@ -346,15 +346,26 @@ These were found by exercising the real CLIs and database paths, not by weakenin
 2. **Apply/verify migrations:**
    - Clean database: `alembic upgrade head && alembic check`
    - Database already initialized by `init_db()` or the Compose schema: run `alembic upgrade head` (idempotent), or `alembic stamp head` after verifying the schema matches. Never attempt a downgrade.
-3. **Start PostgreSQL/pgvector and Redis** (Compose now provides both). Confirm `/health/db` reports the expected vector dimension and a valid HNSW index.
+3. **Start PostgreSQL/pgvector and Redis** (Compose now provides both). Confirm
+   `/health/db` reports the expected vector dimension and a valid HNSW index.
 4. **Set shared Redis configuration** in every API worker.
 5. **Start the API and cleanup worker:**
    - either leave `CLEANUP_WORKER_ENABLED=true`, or
    - set it to `false` and supervise `python scripts/run_cleanup_worker.py` as a dedicated service.
-6. **Wire platform health checks** to `/health/live`, `/health`, `/health/db`, `/health/worker`, `/health/embedding`, `/health/storage`, and `/health/rate-limit`.
-7. **Collect logs and metrics.** Ensure request IDs are preserved by the reverse proxy and that JSON logs are shipped to the log platform.
-8. **Schedule retention.** Run the report first, review it, then apply with `--apply --yes` during a maintenance window.
-9. **Run a smoke retrieval evaluation** on a labeled fixture before enabling traffic. Record the report as the baseline.
+6. **Wire platform probes and supplemental checks:** configure the platform
+   liveness probe to `/health/live` (API-process liveness only) and the
+   readiness probe to `/health` (application/dependency readiness). If a
+   deployment webhook is used, verify it received the `health` object and
+   configured the same paths. Wire `/health/db`, `/health/worker`,
+   `/health/embedding`, `/health/storage`, and `/health/rate-limit` as
+   supplemental diagnostics.
+7. **Confirm startup:** `/health/live` becomes 200 as soon as the API process
+   is alive; `/health` becomes 200 only after PostgreSQL and ReactionT5v2 are
+   reachable. `/health/db` reports the expected vector dimension and a valid
+   HNSW index.
+8. **Collect logs and metrics.** Ensure request IDs are preserved by the reverse proxy and that JSON logs are shipped to the log platform.
+9. **Schedule retention.** Run the report first, review it, then apply with `--apply --yes` during a maintenance window.
+10. **Run a smoke retrieval evaluation** on a labeled fixture before enabling traffic. Record the report as the baseline.
 
 ### 7.3 Rollback
 

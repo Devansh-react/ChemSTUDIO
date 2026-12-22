@@ -55,6 +55,11 @@ class JsonFormatter(logging.Formatter):
             "retrieval_engine",
             "result_count",
             "outcome",
+            "endpoint",
+            "route",
+            "candidate_count",
+            "error_type",
+            "detail",
         ):
             value = getattr(record, key, None)
             if value is not None:

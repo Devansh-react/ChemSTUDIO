@@ -32,10 +32,13 @@ that prefer exceptions can use :meth:`ReactionT5v2Adapter.predict_or_raise`.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
+import time
 from collections.abc import Mapping
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
 from requests import HTTPError as RequestsHTTPError
@@ -45,6 +48,31 @@ from Config.settings import get_settings as _settings_getter
 
 # Keep a module attribute so tests can monkeypatch ``get_settings``.
 get_settings = _settings_getter
+
+logger = logging.getLogger(__name__)
+
+
+def _safe_endpoint_identifier(url: str) -> str:
+    """Return an origin-only endpoint identifier that is safe to log.
+
+    Userinfo, path, query string, and fragment are intentionally excluded so
+    credentials, API keys, or opaque path tokens cannot leak into logs.
+    """
+    try:
+        parts = urlsplit(str(url or "").strip())
+        hostname = parts.hostname
+        if parts.scheme not in {"http", "https"} or not hostname:
+            return "<invalid-endpoint>"
+        if ":" in hostname and not hostname.startswith("["):
+            hostname = f"[{hostname}]"
+        try:
+            port = parts.port
+        except ValueError:
+            port = None
+        origin = f"{parts.scheme}://{hostname}"
+        return f"{origin}:{port}" if port is not None else origin
+    except Exception:
+        return "<invalid-endpoint>"
 
 
 class PredictionAPIError(Exception):
@@ -335,24 +363,85 @@ class ReactionT5v2Adapter:
     def check_health(self, timeout: float | None = None) -> bool:
         """Return whether the ReactionT5v2 ``GET /health`` endpoint is up."""
         effective_timeout = self.timeout if timeout is None else timeout
+        started = time.perf_counter()
         try:
             response = self.health_session.get(
                 self.health_url,
                 timeout=effective_timeout,
             )
+        except requests.Timeout:
+            self._log_health_check(
+                outcome="timeout",
+                started=started,
+                status_code=None,
+                detail="Health check timed out.",
+            )
+            return False
         except requests.RequestException:
+            self._log_health_check(
+                outcome="connection_error",
+                started=started,
+                status_code=None,
+                detail="Health check request failed.",
+            )
             return False
         except Exception:
+            self._log_health_check(
+                outcome="connection_error",
+                started=started,
+                status_code=None,
+                detail="Health check request failed.",
+            )
             return False
 
+        status_code = getattr(response, "status_code", None)
+        status_code = status_code if isinstance(status_code, int) else None
+        healthy: bool | None = None
         ok = getattr(response, "ok", None)
         if ok is not None:
             try:
-                return bool(ok)
+                healthy = bool(ok)
             except Exception:
-                pass
-        status_code = getattr(response, "status_code", None)
-        return isinstance(status_code, int) and 200 <= status_code < 400
+                healthy = None
+        if healthy is None:
+            healthy = isinstance(status_code, int) and 200 <= status_code < 400
+        self._log_health_check(
+            outcome="success" if healthy else "unhealthy",
+            started=started,
+            status_code=status_code,
+            detail=(
+                None
+                if healthy
+                else "Health endpoint returned an unhealthy response."
+            ),
+        )
+        return healthy
+
+    def _log_health_check(
+        self,
+        *,
+        outcome: str,
+        started: float,
+        status_code: int | None,
+        detail: str | None,
+    ) -> None:
+        extra: dict[str, Any] = {
+            "endpoint": _safe_endpoint_identifier(self.health_url),
+            "route": "/health",
+            "method": "GET",
+            "outcome": outcome,
+            "duration_ms": round(
+                (time.perf_counter() - started) * 1000, 2
+            ),
+        }
+        if status_code is not None:
+            extra["status_code"] = status_code
+        if detail:
+            extra["detail"] = detail
+        if outcome == "success":
+            logger.debug("reaction_t5v2_health_checked", extra=extra)
+        else:
+            logger.warning("reaction_t5v2_health_failed", extra=extra)
 
     # Alias for callers that use the noun form.
     health = check_health
@@ -639,20 +728,26 @@ class ReactionT5v2Adapter:
     # Prediction
     # ------------------------------------------------------------------
 
-    def _post_payload(self, payload: dict[str, Any]) -> Any:
+    def _post_payload(
+        self, payload: dict[str, Any]
+    ) -> tuple[Any, int | None]:
         response: Any = None
+        status_code: int | None = None
         try:
             response = self.session.post(
                 self.predict_endpoint,
                 json=payload,
                 timeout=self.timeout,
             )
+            raw_status = getattr(response, "status_code", None)
+            status_code = (
+                raw_status if isinstance(raw_status, int) else None
+            )
             raise_for_status = getattr(response, "raise_for_status", None)
             if callable(raise_for_status):
                 raise_for_status()
             else:
-                status_code = getattr(response, "status_code", None)
-                if isinstance(status_code, int) and status_code >= 400:
+                if status_code is not None and status_code >= 400:
                     raise RequestsHTTPError(
                         f"HTTP {status_code}", response=response
                     )
@@ -664,15 +759,19 @@ class ReactionT5v2Adapter:
             response_obj = getattr(error, "response", None)
             if response_obj is None:
                 response_obj = response
-            status_code = getattr(response_obj, "status_code", None)
+            error_status = getattr(
+                response_obj, "status_code", status_code
+            )
             message = (
-                f"Prediction API returned HTTP {status_code}."
-                if status_code is not None
+                f"Prediction API returned HTTP {error_status}."
+                if error_status is not None
                 else "Prediction API returned an HTTP error."
             )
             raise ReactionT5v2HTTPError(
                 message,
-                status_code=status_code if isinstance(status_code, int) else None,
+                status_code=(
+                    error_status if isinstance(error_status, int) else None
+                ),
             ) from error
         except requests.ConnectionError as error:
             raise PredictionConnectionError(
@@ -696,14 +795,48 @@ class ReactionT5v2Adapter:
             raise ReactionT5v2ResponseError(
                 "Prediction API returned an invalid JSON response.",
                 error_type="invalid_json",
+                status_code=status_code,
             )
         try:
-            return json_method()
+            data = json_method()
         except (ValueError, TypeError, AttributeError) as error:
             raise ReactionT5v2ResponseError(
                 "Prediction API returned an invalid JSON response.",
                 error_type="invalid_json",
+                status_code=status_code,
             ) from error
+        return data, status_code
+
+    def _log_prediction_outcome(
+        self,
+        *,
+        outcome: str,
+        started: float,
+        status_code: int | None,
+        candidate_count: int,
+        error_type: str | None = None,
+        detail: str | None = None,
+    ) -> None:
+        extra: dict[str, Any] = {
+            "endpoint": _safe_endpoint_identifier(self.predict_endpoint),
+            "route": "/predict/forward",
+            "method": "POST",
+            "outcome": outcome,
+            "duration_ms": round(
+                (time.perf_counter() - started) * 1000, 2
+            ),
+            "candidate_count": candidate_count,
+        }
+        if status_code is not None:
+            extra["status_code"] = status_code
+        if error_type:
+            extra["error_type"] = error_type
+        if detail:
+            extra["detail"] = detail
+        if outcome == "success":
+            logger.info("reaction_t5v2_request_completed", extra=extra)
+        else:
+            logger.warning("reaction_t5v2_request_failed", extra=extra)
 
     def predict_or_raise(
         self,
@@ -726,14 +859,54 @@ class ReactionT5v2Adapter:
             reactant = reactants
         if conditions is not None:
             reagent = conditions
-        payload = self.build_payload(
-            reactant,
-            reagent,
-            num_beams=num_beams,
-            num_return_sequences=num_return_sequences,
+        started = time.perf_counter()
+        try:
+            payload = self.build_payload(
+                reactant,
+                reagent,
+                num_beams=num_beams,
+                num_return_sequences=num_return_sequences,
+            )
+        except (TypeError, ValueError) as error:
+            # The request is never sent; log only the static validation reason,
+            # never the reactant, reagent, or caller payload.
+            self._log_prediction_outcome(
+                outcome="validation_error",
+                started=started,
+                status_code=None,
+                candidate_count=0,
+                error_type="validation_error",
+                detail=str(error),
+            )
+            raise
+
+        status_code: int | None = None
+        try:
+            data, status_code = self._post_payload(payload)
+            result = self.parse_response(data)
+        except PredictionAPIError as error:
+            if error.status_code is not None:
+                status_code = error.status_code
+            # Error messages are schema/status descriptions and never include
+            # the response body, request reactant, reagent, RAG context, API
+            # keys, or document contents.
+            self._log_prediction_outcome(
+                outcome=error.error_type,
+                started=started,
+                status_code=status_code,
+                candidate_count=0,
+                error_type=error.error_type,
+                detail=error.message,
+            )
+            raise
+
+        self._log_prediction_outcome(
+            outcome="success",
+            started=started,
+            status_code=status_code,
+            candidate_count=len(result.get("candidates", [])),
         )
-        data = self._post_payload(payload)
-        return self.parse_response(data)
+        return result
 
     def predict_forward(
         self,

@@ -43,6 +43,13 @@ os.environ["CLEANUP_WORKER_ENABLED"] = "false"
 import pytest
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "live: opt-in live-service tests requiring explicit env configuration",
+    )
+
+
 TEST_DATABASE_URL = os.getenv(
     "TEST_DATABASE_URL",
     "postgresql+psycopg://chemstudio:chemstudio_dev@localhost:5432/chem_process_studio_test",

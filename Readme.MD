@@ -374,7 +374,13 @@ flowchart LR
     Check --> Redis
 ```
 
-`/health` reports API, database, and model availability; `/health/live` is dependency-free. The additional health endpoints report database/pgvector readiness, cleanup-worker progress, embedding and storage availability, rate-limit backend health, and process-local request metrics.
+`/health/live` is the dependency-free API-process liveness probe; `/health`
+is the application/dependency readiness probe (API, PostgreSQL, and
+ReactionT5v2), and `/health/db` reports database/pgvector details. Configure
+the deployment platform's liveness probe to `/health/live` and readiness probe
+to `/health`. The additional health endpoints report database/pgvector details,
+cleanup-worker progress, embedding and storage availability, rate-limit backend
+health, and process-local request metrics.
 
 ### Offline QA, retrieval evaluation, and end-to-end smoke tests
 
@@ -618,8 +624,9 @@ Upload quotas, per-IP rate limits, request timeouts, prediction concurrency limi
 
 Operational endpoints (additive; `/health` keeps its original response shape):
 
-- `GET /health/live` — cheap liveness probe.
-- `GET /health/db` — PostgreSQL connectivity, pgvector version, `vector(384)` column, HNSW index, and required tables.
+- `GET /health/live` — API-process liveness probe (no dependency checks); use for platform liveness.
+- `GET /health` — application/dependency readiness probe (API, PostgreSQL, ReactionT5v2); returns 503 when a dependency is unavailable and is the platform readiness endpoint.
+- `GET /health/db` — PostgreSQL connectivity, pgvector version, `vector(384)` column, HNSW index, and required tables (supplemental readiness detail).
 - `GET /health/worker` — cleanup worker state, timestamps, counters, and last error type.
 - `GET /health/embedding` — embedding provider/model/dimension status.
 - `GET /health/storage` — upload-directory availability and usage.
@@ -660,9 +667,11 @@ python scripts/run_retrieval_evaluation.py \
 
 For multiple API workers, point every process at the same `REDIS_URL`. Keep
 `RATE_LIMIT_REDIS_FAILURE_MODE=fallback` for local enforcement during an outage,
-or use `closed` when protected routes must fail closed. Probe `/health/worker`,
-`/health/db`, `/health/embedding`, `/health/storage`, `/health/rate-limit`, and
-`/health/metrics` from the platform health checker.
+or use `closed` when protected routes must fail closed. Use `/health/live` for
+the platform liveness probe and `/health` for the platform readiness probe.
+Probe `/health/worker`, `/health/db`, `/health/embedding`, `/health/storage`,
+`/health/rate-limit`, and `/health/metrics` as supplemental platform
+diagnostics.
 
 ### Migration, deployment, and rollback
 

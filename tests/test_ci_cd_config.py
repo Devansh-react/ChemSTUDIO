@@ -396,6 +396,8 @@ def test_deploy_tests_use_throwaway_isolated_services_not_production_secrets():
     assert "alembic check" in runs
     assert "python -m pytest tests database/test_database.py -q" in runs
     assert "--ignore=tests/test_golden_pdf_e2e.py" in runs
+    # Opt-in live model tests never run in deployment test jobs.
+    assert "--ignore=tests/live" in runs
 
 
 def test_deploy_build_pushes_registry_sha_tag_using_secrets_and_vars():
@@ -553,6 +555,95 @@ def test_env_documentation_validator_reports_missing_variables(tmp_path):
     assert "DATABASE_URL" not in missing
 
 
+def test_opt_in_live_reaction_t5v2_tests_are_gated_and_separate_from_ci():
+    workflow_texts = {}
+    for path in (PR_WORKFLOW, DOCKER_WORKFLOW, DEPLOY_WORKFLOW):
+        text = path.read_text(encoding="utf-8")
+        workflow_texts[path.name] = text
+        assert "REACTION_T5V2_LIVE_TEST" not in text
+        assert "tests/live/test_reaction_t5v2_live.py" not in text
+
+    pr_workflow = _load(PR_WORKFLOW)
+    for job_name in ("unit-tests", "integration-tests", "api-health-tests"):
+        assert "tests/live" not in _job_runs(pr_workflow["jobs"][job_name])
+
+    deploy_runs = _job_runs(_load(DEPLOY_WORKFLOW)["jobs"]["test"])
+    assert "--ignore=tests/live" in deploy_runs
+
+    live_source = (
+        ROOT / "tests" / "live" / "test_reaction_t5v2_live.py"
+    ).read_text(encoding="utf-8")
+    assert "REACTION_T5V2_LIVE_TEST" in live_source
+    assert "REACTION_T5V2_ENDPOINT" in live_source
+    assert "pytest.mark.skipif" in live_source
+    for required in (
+        "test_live_reaction_t5v2_health_endpoint",
+        "test_live_predict_forward_request_contract",
+        "multiple_candidates",
+        "test_live_predict_forward_returns_parseable_smiles",
+        "test_live_timeout_failure",
+        "test_live_connection_failure",
+        "Chem.MolFromSmiles",
+    ):
+        assert required in live_source
+
+
+def test_workflows_have_no_aws_static_keys_and_docs_require_github_oidc():
+    for path in (PR_WORKFLOW, DOCKER_WORKFLOW, DEPLOY_WORKFLOW):
+        text = path.read_text(encoding="utf-8")
+        for forbidden in (
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+            "aws-access-key-id",
+            "aws-secret-access-key",
+        ):
+            assert forbidden not in text
+    docs = (ROOT / "docs" / "CI_CD_SETUP.md").read_text(encoding="utf-8")
+    lowered = docs.lower()
+    assert "github oidc" in lowered
+    assert "instead of long-lived access keys" in lowered
+    assert "id-token: write" in docs
+
+
+def test_liveness_and_readiness_probe_semantics_are_configured_and_documented():
+    docs = (ROOT / "docs" / "CI_CD_SETUP.md").read_text(encoding="utf-8")
+    assert "**Liveness probe:** `GET /health/live`" in docs
+    assert "**Readiness probe:** `GET /health`" in docs
+    assert "**Do not swap them:**" in docs
+    assert "| Liveness (API process) | `GET /health/live` |" in docs
+    assert (
+        "| Readiness (application + dependencies) | `GET /health` |" in docs
+    )
+    assert (
+        "| Database/pgvector details (supplementary) | `GET /health/db` |"
+        in docs
+    )
+
+    deploy_workflow = _load(DEPLOY_WORKFLOW)
+    webhook = _step_by_name(
+        deploy_workflow["jobs"]["deploy"],
+        "Trigger configured deployment webhook",
+    )
+    assert '"liveness_path": "/health/live"' in webhook["run"]
+    assert '"readiness_path": "/health"' in webhook["run"]
+
+    readme = (ROOT / "Readme.MD").read_text(encoding="utf-8")
+    assert "`GET /health/live` — API-process liveness probe" in readme
+    assert "`GET /health` — application/dependency readiness probe" in readme
+    assert "platform liveness probe" in readme
+    assert "platform readiness probe" in readme
+
+    dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+    healthcheck = [
+        line
+        for line in dockerfile.splitlines()
+        if line.strip().startswith("CMD python")
+    ]
+    assert any("/health/live" in line for line in healthcheck)
+    assert not any("/health/db" in line for line in healthcheck)
+
+
 def test_ci_cd_setup_docs_cover_required_topics():
     docs = (ROOT / "docs" / "CI_CD_SETUP.md").read_text(encoding="utf-8")
     for required in (
@@ -667,11 +758,61 @@ def test_post_deploy_healthcheck_success_on_first_attempt():
     checks = result.history[0]["checks"]
     assert set(checks) == {
         "liveness",
-        "readiness_database",
-        "dependencies",
+        "readiness",
+        "database_readiness_details",
         "prediction_endpoint",
     }
     assert all(check["ok"] for check in checks.values())
+
+
+def test_post_deploy_healthcheck_probes_liveness_then_readiness_before_db_details():
+    from scripts import post_deploy_healthcheck as hc
+
+    fetch, calls = _fake_fetch(_healthy_routes())
+    result = hc.run_health_checks(
+        "https://api.example.com",
+        attempts=1,
+        http_get=fetch,
+        sleep=lambda _: None,
+    )
+    assert result.ok is True
+    assert [urlsplit(url).path for url, _ in calls] == [
+        "/health/live",
+        "/health",
+        "/health/db",
+        "/openapi.json",
+    ]
+
+    # When /health readiness reports the model unavailable, that classified
+    # failure happens before supplementary /health/db details are consulted.
+    routes = _healthy_routes()
+    routes["/health"] = _json_response(
+        503,
+        {
+            "status": "degraded",
+            "api": "available",
+            "database": "available",
+            "model": {
+                "configured": True,
+                "available": False,
+                "detail": "Prediction model health check failed.",
+            },
+        },
+    )
+    routes["/health/db"] = _json_response(503, {"available": False})
+    fetch, calls = _fake_fetch(routes)
+    result = hc.run_health_checks(
+        "https://api.example.com",
+        attempts=1,
+        http_get=fetch,
+        sleep=lambda _: None,
+    )
+    assert result.ok is False
+    assert result.category == hc.CATEGORY_MODEL
+    assert [urlsplit(url).path for url, _ in calls] == [
+        "/health/live",
+        "/health",
+    ]
 
 
 def test_post_deploy_healthcheck_retries_with_bounded_exponential_backoff():
