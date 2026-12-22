@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from unittest.mock import Mock
 
 import pytest
@@ -15,6 +17,7 @@ from tools.prediction.reaction_t5v2_adapter import (
     ReactionT5v2ConfigurationError,
     ReactionT5v2HTTPError,
     ReactionT5v2ResponseError,
+    _safe_endpoint_identifier,
     format_conditions_as_reagent,
     resolve_reaction_t5v2_endpoint,
 )
@@ -520,3 +523,284 @@ def test_probe_service_endpoints_isolates_individual_failures():
         "models": False,
         "v1_models": False,
     }
+
+
+# ---------------------------------------------------------------------------
+# Observability logging
+# ---------------------------------------------------------------------------
+
+
+_LOGGER_NAME = "tools.prediction.reaction_t5v2_adapter"
+
+
+def _records(caplog: pytest.LogCaptureFixture, message: str):
+    return [
+        record
+        for record in caplog.records
+        if record.name == _LOGGER_NAME
+        and record.getMessage() == message
+    ]
+
+
+def _caplog_dump(caplog: pytest.LogCaptureFixture) -> str:
+    return "\n".join(
+        f"{record.getMessage()} {record.__dict__}"
+        for record in caplog.records
+    )
+
+
+def test_safe_endpoint_identifier_strips_credentials_path_query_and_fragment():
+    assert (
+        _safe_endpoint_identifier(
+            "https://user:pass@t5v2.example:8443/secret/path"
+            "?token=abc#frag"
+        )
+        == "https://t5v2.example:8443"
+    )
+    assert (
+        _safe_endpoint_identifier("https://t5v2.example")
+        == "https://t5v2.example"
+    )
+    assert _safe_endpoint_identifier("") == "<invalid-endpoint>"
+    assert (
+        _safe_endpoint_identifier("ftp://t5v2.example")
+        == "<invalid-endpoint>"
+    )
+
+
+def test_predict_forward_logs_sanitized_observability_fields(
+    caplog: pytest.LogCaptureFixture,
+):
+    caplog.set_level(logging.INFO, logger=_LOGGER_NAME)
+    secret_endpoint = (
+        "https://user:supersecret@t5v2.example:8443/api?token=sk-secret"
+    )
+    adapter = _adapter(endpoint=secret_endpoint)
+    adapter.session.post.return_value = _response(
+        {
+            "task": "forward",
+            "model": "ReactionT5v2-base",
+            "predictions": [
+                {"rank": 1, "smiles": "CC=O", "score": -0.12},
+                {"rank": 2, "smiles": "C=C", "score": -1.5},
+            ],
+        }
+    )
+
+    result = adapter.predict_forward(
+        reactants="CCBr.[Na+].[C-]#N",
+        conditions={
+            "reagent": "SECRET-REAGENT",
+            "document_id": "doc-secret-123",
+        },
+    )
+
+    assert result["success"] is True
+    records = _records(caplog, "reaction_t5v2_request_completed")
+    assert len(records) == 1
+    record = records[0]
+    assert record.levelno == logging.INFO
+    assert record.endpoint == "https://t5v2.example:8443"
+    assert record.route == "/predict/forward"
+    assert record.method == "POST"
+    assert record.status_code == 200
+    assert record.candidate_count == 2
+    assert record.outcome == "success"
+    assert isinstance(record.duration_ms, (int, float))
+    assert record.duration_ms >= 0
+
+    log_dump = _caplog_dump(caplog)
+    for sensitive in (
+        "supersecret",
+        "sk-secret",
+        "CCBr",
+        "SECRET-REAGENT",
+        "doc-secret-123",
+    ):
+        assert sensitive not in log_dump
+
+
+@pytest.mark.parametrize(
+    ("side_effect", "expected_outcome", "expected_detail"),
+    [
+        (
+            requests.Timeout("timed out with token=sk-secret"),
+            "timeout",
+            "Prediction API timed out.",
+        ),
+        (
+            requests.ConnectionError(
+                "refused https://user:supersecret@upstream.example"
+            ),
+            "connection_error",
+            "Prediction API request failed.",
+        ),
+    ],
+)
+def test_predict_forward_logs_timeout_and_connection_failures_safely(
+    caplog: pytest.LogCaptureFixture,
+    side_effect,
+    expected_outcome: str,
+    expected_detail: str,
+):
+    caplog.set_level(logging.WARNING, logger=_LOGGER_NAME)
+    adapter = _adapter()
+    adapter.session.post.side_effect = side_effect
+
+    result = adapter.predict_forward("CCO")
+
+    assert result["success"] is False
+    assert result["error"]["type"] == expected_outcome
+    records = _records(caplog, "reaction_t5v2_request_failed")
+    assert len(records) == 1
+    record = records[0]
+    assert record.levelno == logging.WARNING
+    assert record.endpoint == ENDPOINT
+    assert record.route == "/predict/forward"
+    assert record.method == "POST"
+    assert getattr(record, "status_code", None) is None
+    assert record.outcome == expected_outcome
+    assert record.error_type == expected_outcome
+    assert record.candidate_count == 0
+    assert record.detail == expected_detail
+    assert isinstance(record.duration_ms, (int, float))
+    assert record.duration_ms >= 0
+
+    log_dump = _caplog_dump(caplog)
+    assert "sk-secret" not in log_dump
+    assert "supersecret" not in log_dump
+
+
+def test_predict_forward_logs_http_error_status_without_response_body(
+    caplog: pytest.LogCaptureFixture,
+):
+    caplog.set_level(logging.WARNING, logger=_LOGGER_NAME)
+    adapter = _adapter()
+    response = _response(status_code=503, ok=False)
+    response.raise_for_status.side_effect = requests.HTTPError(
+        "upstream body secret=sk-secret", response=response
+    )
+    adapter.session.post.return_value = response
+
+    result = adapter.predict_forward("CCO")
+
+    assert result["success"] is False
+    assert result["error"]["type"] == "http_error"
+    records = _records(caplog, "reaction_t5v2_request_failed")
+    assert len(records) == 1
+    record = records[0]
+    assert record.outcome == "http_error"
+    assert record.error_type == "http_error"
+    assert record.status_code == 503
+    assert record.candidate_count == 0
+    assert record.detail == "Prediction API returned HTTP 503."
+    assert "sk-secret" not in _caplog_dump(caplog)
+
+
+def test_predict_forward_logs_invalid_response_details_without_body(
+    caplog: pytest.LogCaptureFixture,
+):
+    caplog.set_level(logging.WARNING, logger=_LOGGER_NAME)
+    adapter = _adapter()
+    adapter.session.post.return_value = _response(
+        {
+            "predictions": [
+                {
+                    "rank": 0,
+                    "smiles": "SECRET-SMILES",
+                    "score": -1.0,
+                }
+            ]
+        }
+    )
+
+    result = adapter.predict_forward("CCO")
+
+    assert result["success"] is False
+    assert result["error"]["type"] == "invalid_response"
+    records = _records(caplog, "reaction_t5v2_request_failed")
+    assert len(records) == 1
+    record = records[0]
+    assert record.outcome == "invalid_response"
+    assert record.error_type == "invalid_response"
+    assert record.status_code == 200
+    assert record.candidate_count == 0
+    assert "predictions[0].rank" in record.detail
+    assert "SECRET-SMILES" not in _caplog_dump(caplog)
+
+
+def test_predict_forward_logs_invalid_json_with_http_status(
+    caplog: pytest.LogCaptureFixture,
+):
+    caplog.set_level(logging.WARNING, logger=_LOGGER_NAME)
+    adapter = _adapter()
+    adapter.session.post.return_value = _response(
+        status_code=200, json_error=ValueError("SECRET-RESPONSE-BODY")
+    )
+
+    result = adapter.predict_forward("CCO")
+
+    assert result["success"] is False
+    assert result["error"]["type"] == "invalid_json"
+    records = _records(caplog, "reaction_t5v2_request_failed")
+    assert len(records) == 1
+    record = records[0]
+    assert record.outcome == "invalid_json"
+    assert record.error_type == "invalid_json"
+    assert record.status_code == 200
+    assert record.candidate_count == 0
+    assert "invalid JSON" in record.detail
+    assert "SECRET-RESPONSE-BODY" not in _caplog_dump(caplog)
+
+
+def test_health_failure_logs_warning_without_exception_details(
+    caplog: pytest.LogCaptureFixture,
+):
+    caplog.set_level(logging.WARNING, logger=_LOGGER_NAME)
+    adapter = _adapter()
+    adapter.health_session.get.side_effect = requests.Timeout(
+        "timed out with token=sk-secret"
+    )
+
+    assert adapter.check_health() is False
+    records = _records(caplog, "reaction_t5v2_health_failed")
+    assert len(records) == 1
+    record = records[0]
+    assert record.levelno == logging.WARNING
+    assert record.endpoint == ENDPOINT
+    assert record.route == "/health"
+    assert record.method == "GET"
+    assert record.outcome == "timeout"
+    assert getattr(record, "status_code", None) is None
+    assert record.detail == "Health check timed out."
+    assert "sk-secret" not in _caplog_dump(caplog)
+
+
+def test_json_formatter_exposes_adapter_observability_fields():
+    from middleware.logging import JsonFormatter
+
+    record = logging.LogRecord(
+        _LOGGER_NAME,
+        logging.INFO,
+        __file__,
+        1,
+        "reaction_t5v2_request_completed",
+        (),
+        None,
+    )
+    record.endpoint = "https://t5v2.example"
+    record.route = "/predict/forward"
+    record.method = "POST"
+    record.status_code = 200
+    record.duration_ms = 42.5
+    record.candidate_count = 2
+    record.outcome = "success"
+
+    formatted = json.loads(JsonFormatter().format(record))
+    assert formatted["message"] == "reaction_t5v2_request_completed"
+    assert formatted["endpoint"] == "https://t5v2.example"
+    assert formatted["route"] == "/predict/forward"
+    assert formatted["status_code"] == 200
+    assert formatted["duration_ms"] == 42.5
+    assert formatted["candidate_count"] == 2
+    assert formatted["outcome"] == "success"

@@ -315,3 +315,6 @@ def test_liveness_probe_does_not_touch_model_or_database(
         "status": "ok",
         "api": "available",
     }
+    assert "liveness" in (main.liveness.__doc__ or "").lower()
+    assert "readiness" in (main.health.__doc__ or "").lower()
+    assert "503" in (main.health.__doc__ or "")

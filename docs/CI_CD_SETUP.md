@@ -8,6 +8,8 @@ Process Studio (ChemStudio) backend validation and deployment.
 > validated locally by `tests/test_ci_cd_config.py`, `scripts/validate_env_docs.py`,
 > and a local Docker build/run. Do **not** consider a GitHub Actions workflow
 > verified until it has run on GitHub and its logs/checks have been reviewed.
+> Opt-in live ReactionT5v2 tests are documented below but require an
+> operator-provided model service and are never required by PR validation.
 
 ## Workflows at a glance
 
@@ -63,7 +65,8 @@ Workflow name: **PR Validation**.
 - Provisions only the ephemeral PostgreSQL/pgvector service needed by the
   health endpoint tests.
 - Verifies that `api.main:app` imports, then tests startup wiring,
-  `/health/live`, `/health`, `/health/db`, pgvector/HNSW readiness, and
+  `/health/live` (API-process liveness), `/health` (application/dependency
+  readiness), `/health/db` (database/pgvector/HNSW details), and
   database-unavailable behavior.
 - External model health checks are mocked with local stub servers or
   monkeypatches. `REACTION_T5V2_ENDPOINT` and `MODEL_ENDPOINT` are empty in CI
@@ -84,6 +87,37 @@ Workflow name: **PR Validation**.
   intentionally does not introduce arbitrary lint or formatting rules. If
   Ruff is adopted later, add a repository-level configuration and run it
   consistently in both local development and this job.
+
+### Opt-in live ReactionT5v2 integration tests
+
+`tests/live/test_reaction_t5v2_live.py` exercises an actual ReactionT5v2
+service and is intentionally separate from the PR job file lists. Every test
+is skipped unless **both** `REACTION_T5V2_LIVE_TEST` is explicitly enabled
+(`1`, `true`, `yes`, or `on`) and `REACTION_T5V2_ENDPOINT` points at a running
+service. Normal PR validation and deployment tests never set the live flag and
+do not require an always-running model.
+
+The live suite covers:
+
+- `GET /health` reachability through the adapter.
+- `POST /predict/forward` request compatibility with the confirmed four-key
+  payload (`reactant`, `reagent`, `num_beams`, `num_return_sequences`).
+- Multiple returned candidates, exact rank/score preservation compared with
+  the raw service response, and RDKit-parseable product SMILES.
+- Real-socket timeout (`PredictionTimeoutError`) and connection-refused
+  (`PredictionConnectionError`) handling returning structured failure
+  envelopes.
+
+Run it manually when a live service is available:
+
+```bash
+REACTION_T5V2_LIVE_TEST=1 \
+REACTION_T5V2_ENDPOINT=https://t5v2.example \
+python -m pytest -q tests/live/test_reaction_t5v2_live.py
+```
+
+Set `REACTION_T5V2_LIVE_TIMEOUT` (or `REACTION_T5V2_TIMEOUT`) if inference
+needs more than the 120-second live-test default.
 
 ## Merge protection (branch protection)
 
@@ -150,6 +184,17 @@ backed by persistent storage (`UPLOAD_DIRECTORY` and
 `CHEMSTUDIO_UPLOAD_DIRECTORY`). See `.env.example` for the complete documented
 set; the Docker validation job runs `scripts/validate_env_docs.py` to keep that
 file in sync.
+
+### Cloud credentials and AWS OIDC
+
+No AWS deployment resources or AWS workflow steps are used by this
+repository today. If AWS deployment or registry integration is added later,
+authenticate with GitHub OIDC federation instead of long-lived access keys:
+grant `id-token: write` only to the specific deployment job that needs it,
+assume a narrowly scoped IAM role via `role-to-assume` from environment
+configuration, and let the cloud provider issue short-lived STS credentials.
+Never add `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, or other long-lived
+cloud keys to GitHub secrets or workflow files.
 
 ## Required Variables
 
@@ -254,6 +299,20 @@ It is intentionally excluded from the required CI jobs and from the deploy test
 command until those assets are committed and tracked as CI fixtures; run it
 locally when the dataset is present.
 
+The opt-in live ReactionT5v2 suite (`tests/live/`) is also excluded from the
+deploy test command and from all PR validation job file lists. It runs only
+when explicitly configured; see
+[Opt-in live ReactionT5v2 integration tests](#opt-in-live-reactiont5v2-integration-tests).
+
+The opt-in live ReactionT5v2 suite runs only when explicitly configured; see
+[Opt-in live ReactionT5v2 integration tests](#opt-in-live-reactiont5v2-integration-tests):
+
+```bash
+REACTION_T5V2_LIVE_TEST=1 \
+REACTION_T5V2_ENDPOINT=https://t5v2.example \
+python -m pytest -q tests/live/test_reaction_t5v2_live.py
+```
+
 ### Validate the Docker image locally
 
 ```bash
@@ -276,7 +335,10 @@ The image runs as the non-root `chemstudio` user, contains no `.env` files, and
 installs only `requirements.txt` (no secrets are passed as build arguments). It
 installs CPU-only PyTorch wheels before `requirements.txt` so Linux builds do
 not pull unused multi-GB CUDA runtime libraries. Its `HEALTHCHECK` probes
-`/health/live`, which does not require the database or ReactionT5v2.
+`/health/live` (API-process liveness), which does not require the database or
+ReactionT5v2. `/health` is the application/dependency readiness endpoint and
+intentionally returns 503 in this dependency-free container smoke test because
+PostgreSQL and the model endpoint are not configured there.
 
 ## Deployment workflow
 
@@ -302,6 +364,11 @@ manually with **Actions → Deploy → Run workflow** (choose `staging` or
    protection rules/reviewers), validates the deployment webhook/health URLs,
    sends the deployment request, and runs post-deployment health checks.
 
+GitHub Actions `needs` semantics enforce the gate order: **Build and Push
+Image** runs only after the test job succeeds, and **Deploy and Verify** runs
+only after authorization, tests, and image push all succeed. No
+`continue-on-error` or unconditional `if` bypass is used for these jobs.
+
 ### GitHub Environments
 
 Create two GitHub Environments, `staging` and `production`:
@@ -314,6 +381,31 @@ Create two GitHub Environments, `staging` and `production`:
    namespace if your registry supports it, and a separate
    `DEPLOY_HEALTH_URL`.
 
+### Platform liveness and readiness probes
+
+Configure the deployment platform for each environment with distinct probes:
+
+- **Liveness probe:** `GET /health/live`. Expect HTTP 200 with
+  `{"status": "ok", "api": "available"}`. This endpoint checks only that the
+  API process is alive and never touches PostgreSQL or ReactionT5v2, so a
+  dependency outage does not trigger unnecessary process restarts. The Docker
+  image `HEALTHCHECK` uses this same path.
+- **Readiness probe:** `GET /health`. Expect HTTP 200 with
+  `status=ok`, `api=available`, `database=available`, and
+  `model.configured=true`, `model.available=true`. It returns HTTP 503 while
+  PostgreSQL or ReactionT5v2 is unavailable so the platform withholds traffic
+  until the application and its dependencies are ready.
+- **Do not swap them:** using `/health` for liveness would restart healthy
+  processes during a database or model outage; using `/health/live` for
+  readiness would route traffic before dependencies are available.
+- `GET /health/db` and the other `GET /health/*` endpoints are supplemental
+  diagnostics. They do not replace the `/health` readiness gate.
+
+The deployment webhook payload carries these probe paths in its `health`
+object so provider adapters can configure liveness/readiness consistently.
+If an existing deployment platform cannot consume the webhook payload, follow
+the deployment section below and configure the paths manually.
+
 ### Deployment webhook contract
 
 The workflow posts JSON to `DEPLOY_WEBHOOK_URL` with
@@ -323,28 +415,34 @@ The workflow posts JSON to `DEPLOY_WEBHOOK_URL` with
 {
   "image": "registry.example.com/your-org/chemstudio-backend:<full-git-sha>",
   "commit": "<full-git-sha>",
-  "environment": "staging"
+  "environment": "staging",
+  "health": {
+    "liveness_path": "/health/live",
+    "readiness_path": "/health"
+  }
 }
 ```
 
 The deployment platform must respond with a 2xx status. It should pull the
 immutable SHA-tagged image, update the target environment's runtime
 environment variables/secrets (database URL, LLM keys, ReactionT5v2 endpoint,
-CORS origins, etc.), and roll out the new container. If your target does not
-support a webhook, replace only the "Trigger configured deployment webhook"
-step with the provider's CLI/API while keeping the same authorization, test,
-SHA-tagging, and health-check gates.
+CORS origins, etc.), configure the platform liveness probe to `/health/live`
+and readiness probe to `/health`, and roll out the new container. If your
+target does not support a webhook, replace only the "Trigger configured
+deployment webhook" step with the provider's CLI/API while keeping the same
+authorization, test, SHA-tagging, probe-path, and health-check gates.
 
 ## Post-deployment health checks
 
 `scripts/post_deploy_healthcheck.py` performs the checks using only the Python
-standard library:
+standard library. It probes liveness first, then readiness, then supplementary
+database/pgvector details, then the prediction route:
 
 | Check | Endpoint | Expected |
 | --- | --- | --- |
-| Liveness | `GET /health/live` | HTTP 200, `status=ok`, `api=available` |
-| Readiness / DB connectivity | `GET /health/db` | HTTP 200, `available=true` (includes pgvector/HNSW/table readiness) |
-| API + DB + model connectivity | `GET /health` | HTTP 200, `api=available`, `database=available`, `model.configured=true`, `model.available=true` |
+| Liveness (API process) | `GET /health/live` | HTTP 200, `status=ok`, `api=available`; no dependency checks |
+| Readiness (application + dependencies) | `GET /health` | HTTP 200, `status=ok`, `api=available`, `database=available`, `model.configured=true`, `model.available=true` |
+| Database/pgvector details (supplementary) | `GET /health/db` | HTTP 200, `available=true` (includes pgvector/HNSW/table readiness) |
 | Prediction endpoint availability | `GET /openapi.json` | HTTP 200 and `POST /predict` registered |
 
 The workflow runs with bounded retries and exponential backoff:
@@ -361,12 +459,12 @@ occurs after the final attempt or after success. All parameters are validated
 
 Failures are classified in the report:
 
-- `application` — liveness failed, the API is unreachable, or `/health`
-  reports the API unavailable.
-- `database` — `/health/db` failed/unavailable or `/health` reports the
-  database unavailable.
-- `reaction_t5v2` — `/health` reports the ReactionT5v2 endpoint unconfigured
-  or failing its health check (no reaction inference is run).
+- `application` — API-process liveness `/health/live` failed or the API is
+  unreachable, or readiness `/health` reports the API unavailable.
+- `database` — readiness `/health` reports the database unavailable, or the
+  supplementary `/health/db` details check fails.
+- `reaction_t5v2` — readiness `/health` reports the ReactionT5v2 endpoint
+  unconfigured or failing its health check (no reaction inference is run).
 - `prediction_endpoint` — `POST /predict` is missing from the API surface.
 
 The health-check step exits non-zero on failure, which fails the workflow
@@ -462,3 +560,6 @@ used. Roll back by redeploying the last known-good image:
 - Keep `staging` and `production` GitHub Environments separate with their own
   credentials, health URLs, and protection rules. Never enable
   `ACTIONS_STEP_DEBUG` or print environment variables in deployment steps.
+- No AWS integration currently exists. If AWS is added later, use GitHub OIDC
+  federation with short-lived role credentials and never store long-lived
+  AWS access keys in GitHub secrets.

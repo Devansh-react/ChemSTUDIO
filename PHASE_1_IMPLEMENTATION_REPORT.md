@@ -353,6 +353,74 @@ Full design: `PHASE_1_DATABASE_DESIGN.md`.
 
 ---
 
-## 8. Phase boundary confirmation
+## 10. Phase boundary confirmation
 
 **No Phase 2 work has started.** Phase 1 stopped at the adapter boundary, request/configuration/health updates, mocked tests, and the database design document. The repository does not include candidate-level chemistry validation, ProductRanker/ranking, dynamic weights, candidate persistence code, `PredictionCandidate` ORM/table/migration, full supervisor integration, or candidate-selection UI. Work is paused here pending review and explicit approval for Phase 2.
+
+---
+
+## 9. Phase 1 Review Improvements (complete)
+
+Six Phase 1 review improvements were implemented, tested, and documented on branch `feature/ci-cd-pipeline`:
+
+### 9.1 Duplicate foreign-key definition removed
+- `PHASE_1_DATABASE_DESIGN.md`: Removed the inline `mapped_column(ForeignKey(...))` from `PredictionCandidate.prediction_id`. Kept exactly one named `ForeignKeyConstraint` (`fk_prediction_candidates_prediction`, `["prediction_id"] -> ["predictions.id"] ON DELETE CASCADE`) in `__table_args__`, plus a single matching `FOREIGN KEY (prediction_id)` in the DDL block. Added an explanatory comment.
+- `tests/test_phase1_database_design.py::test_design_document_defines_candidate_foreign_key_exactly_once`: asserts exactly one `ForeignKeyConstraint(`, no inline `ForeignKey(`, and exactly one DDL `FOREIGN KEY (prediction_id)`.
+
+### 9.2 Candidate-selection transaction hardened
+- `PHASE_1_DATABASE_DESIGN.md`: Replaced the weak selection SQL with a concurrency-safe `select_prediction_candidate` PL/pgSQL function that:
+  - Locks the parent `predictions` row `FOR UPDATE` before touching candidate rows.
+  - Verifies candidate ownership (`c.prediction_id = p_prediction_id`), `chemical_valid IS TRUE`, and non-null `canonical_smiles`.
+  - Enforces exactly one updated candidate row via `GET DIAGNOSTICS ... = ROW_COUNT` checks (≥2 update count checks and ≥2 `IF <> 1 THEN` guards).
+  - Updates `is_selected` on `prediction_candidates` and `predictions.prediction` atomically in the same function.
+  - Raises exceptions (roll back) on any validation or row-count mismatch.
+  - Removed the old unsafe `SET prediction = (SELECT product_smiles ...)` SQL.
+- `tests/test_phase1_database_design.py::test_selection_transaction_is_atomic_validated_and_concurrency_safe`: asserts parent `FOR UPDATE` precedes candidate updates, ownership/validation checks, row-count enforcement, synchronized `predictions.prediction` update, rollback documentation, and removal of the old unsafe SQL.
+
+### 9.3 Opt-in live ReactionT5v2 integration tests
+- `tests/live/test_reaction_t5v2_live.py`: New opt-in live integration module gated on `REACTION_T5V2_LIVE_TEST` (`1`/`true`/`yes`/`on`) AND `REACTION_T5V2_ENDPOINT`. Skips in normal CI. Covers `GET /health`, `POST /predict/forward` request contract (four-key payload), multiple candidates with exact rank/score preservation vs raw response, RDKit-parseable SMILES, real-socket timeout (`PredictionTimeoutError`) and connection-refused (`PredictionConnectionError`) handling returning structured failure envelopes.
+- `tests/conftest.py`: Registered the `live` pytest marker.
+- `tests/test_ci_cd_config.py`: Asserts PR workflows and the deploy workflow never reference `REACTION_T5V2_LIVE_TEST` or `tests/live`, and that the deploy test command excludes `--ignore=tests/live`.
+- `docs/CI_CD_SETUP.md`: Documents live-test gating and how to run them manually against a real service.
+
+### 9.4 CI/CD workflow verification
+- `.github/workflows/deploy.yml`: Webhook payload now carries `health.liveness_path: /health/live` and `health.readiness_path: /health`. Deploy test command excludes `tests/live`.
+- `.github/workflows/pr-validation.yml` and `docker-validation.yml`: Left untouched (already valid); PR validation runs unit/integration/API-health/code-quality jobs, isolated `_test` DB only, clean-DB Alembic checks, Redis integration tests, mocked model health, and never pushes PR images.
+- `tests/test_ci_cd_config.py`: Extended with tests for opt-in live-test gating/separation, no AWS static access keys, GitHub OIDC documentation, and liveness/readiness probe configuration in docs/workflow/readme/Dockerfile.
+- `docs/CI_CD_SETUP.md`: Added "Opt-in live ReactionT5v2 integration tests", "Cloud credentials and AWS OIDC" (no AWS today; OIDC if added), and explicit platform liveness (`/health/live`) vs readiness (`/health`) probe mapping.
+- `scripts/validate_env_docs.py` + `.env.example`: 67 required variables documented (validated OK).
+- Deployment: `main` push + `workflow_dispatch`, authorize `refs/heads/main`, tests first, SHA-tagged registry image, provider-agnostic webhook, bounded backoff health checks, diagnostics/artifacts, failure propagation, no hardcoded registry/credentials/endpoints, separate `staging`/`production` environments, manual rollback documented (no auto-rollback).
+- GitHub-hosted verification: PR #6 checks must still be observed on GitHub before considering workflows verified.
+
+### 9.5 Adapter observability logging
+- `tools/prediction/reaction_t5v2_adapter.py`: Added `_safe_endpoint_identifier()` (origin-only, strips userinfo/query/fragment), `_log_health_check()` (duration, safe endpoint origin/route, method, status code, outcome), and `_log_prediction_outcome()` (duration, safe endpoint origin/route, HTTP status, candidate count, timeout/connection/invalid-response details). Never logs payloads, SMILES, user data, response bodies, or secrets. `predict_or_raise` logs validation errors, failures, and successes; `check_health` logs timeouts/connection failures/unhealthy responses.
+- `middleware/logging.py`: `JsonFormatter` now emits `endpoint`, `route`, `candidate_count`, `error_type`, and `detail` fields.
+- `tests/test_reaction_t5v2_adapter.py`: Extended with caplog assertions for sanitized observability fields (success, timeout, connection failure, HTTP error status, invalid response, invalid JSON, health failure) and `JsonFormatter` field emission. Verifies secrets, reactants, reagents, document IDs, and response bodies never appear in logs.
+
+### 9.6 Liveness vs readiness health-check semantics clarified
+- `api/main.py`: `/health/live` docstring marks it as API-process liveness (never touches database/model deps); `/health` docstring marks it as application/dependency readiness returning 503 when a dependency is unavailable.
+- `scripts/post_deploy_healthcheck.py`: Probes liveness (`/health/live`) first, then readiness (`/health`), then supplementary `/health/db`, then `/openapi.json`. Uses `LIVENESS_PATH`/`READINESS_PATH`/`DATABASE_DETAILS_PATH`/`OPENAPI_PATH` constants. Classifies failures as `application`, `database`, `reaction_t5v2`, or `prediction_endpoint`. Sanitizes base URLs in reports.
+- `Dockerfile`: Container `HEALTHCHECK` probes `/health/live` only.
+- `.github/workflows/deploy.yml`: Webhook payload carries liveness/readiness probe paths.
+- `docs/CI_CD_SETUP.md`: Explicit platform probe mapping with a "Do not swap them" warning; diagnostic endpoints listed as supplemental.
+- `Readme.MD`: `/health/live` as platform liveness probe, `/health` as platform readiness probe, `/health/db` as supplemental detail.
+- `tests/test_reaction_t5v2_config_and_health.py`: Added `test_liveness_probe_does_not_touch_model_or_database`.
+- `tests/test_ci_cd_config.py`: Extended to assert probe paths, ordering, and documentation.
+
+### 9.7 Local validation results
+| Check | Result |
+|-------|--------|
+| `tests/test_phase1_database_design.py` | passed |
+| `tests/test_reaction_t5v2_adapter.py` | passed |
+| `tests/test_reaction_t5v2_config_and_health.py` | passed |
+| `tests/test_ci_cd_config.py` | passed |
+| `tests/live/test_reaction_t5v2_live.py` | skipped (no live endpoint configured) |
+| Full suite (`tests database/test_database.py --ignore=golden --ignore=tests/live`) | **378 passed, 8 skipped** |
+| `scripts/validate_env_docs.py` | **67 required variables documented OK** |
+| `pip check` | OK (previously) |
+| Clean-DB `alembic upgrade head` / `alembic check` | OK (previously) |
+| Local CPU-only Docker image build | paused pending user approval |
+
+---
+
+## 8. Phase boundary confirmation

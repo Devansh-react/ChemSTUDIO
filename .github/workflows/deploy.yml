@@ -179,7 +179,7 @@ jobs:
 
       - name: Run test suite
         run: |
-          python -m pytest tests database/test_database.py -q --ignore=tests/test_golden_pdf_e2e.py
+          python -m pytest tests database/test_database.py -q --ignore=tests/test_golden_pdf_e2e.py --ignore=tests/live
 
   build-and-push:
     name: Build and Push Image
@@ -309,6 +309,12 @@ jobs:
               "image": os.environ["IMAGE_REF"],
               "commit": os.environ.get("GITHUB_SHA", ""),
               "environment": os.environ["TARGET_ENVIRONMENT"],
+              # Platform probe contract: API-process liveness is /health/live;
+              # application/dependency readiness is /health.
+              "health": {
+                  "liveness_path": "/health/live",
+                  "readiness_path": "/health",
+              },
           }
           request = urllib.request.Request(
               os.environ["DEPLOY_WEBHOOK_URL"],

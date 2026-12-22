@@ -164,7 +164,7 @@ async def home():
 
 @app.get("/health/live")
 async def liveness():
-    """Cheap liveness probe that never touches external dependencies."""
+    """API-process liveness probe; never touches database or model deps."""
     return {
         "status": "ok",
         "api": "available",
@@ -175,7 +175,11 @@ async def liveness():
 async def health(
     db_service: DatabaseService = Depends(get_db_service),
 ):
-    """Report API, database, and prediction-model availability separately."""
+    """Application/dependency readiness: API, database, and model availability.
+
+    Returns HTTP 200 only when the API, PostgreSQL, and ReactionT5v2 are all
+    ready; otherwise returns HTTP 503 so deployment platforms withhold traffic.
+    """
     database_status = "available"
     try:
         async with db_service.db.session() as session:

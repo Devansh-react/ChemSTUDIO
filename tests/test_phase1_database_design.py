@@ -106,3 +106,73 @@ def test_design_document_covers_policies_compatibility_and_rollback():
     assert "er diagram" in normalized
     assert "migration" in normalized
     assert "query" in normalized
+
+
+def test_design_document_defines_candidate_foreign_key_exactly_once():
+    content = DESIGN_DOC.read_text(encoding="utf-8")
+    mapping = content.split("class PredictionCandidate", 1)[1].split(
+        "```", 1
+    )[0]
+
+    # The foreign key must come from exactly one named ForeignKeyConstraint,
+    # not an inline mapped_column(ForeignKey(...)) plus a table constraint.
+    assert "ForeignKey(" not in mapping
+    assert mapping.count("ForeignKeyConstraint(") == 1
+    assert '["prediction_id"]' in mapping
+    assert '["predictions.id"]' in mapping
+    assert 'name="fk_prediction_candidates_prediction"' in mapping
+
+    ddl = content.split("CREATE TABLE prediction_candidates", 1)[1].split(
+        "```", 1
+    )[0]
+    assert ddl.count("FOREIGN KEY (prediction_id)") == 1
+    assert "REFERENCES predictions (id) ON DELETE CASCADE" in ddl
+
+
+def test_selection_transaction_is_atomic_validated_and_concurrency_safe():
+    content = DESIGN_DOC.read_text(encoding="utf-8")
+    function = content.split(
+        "CREATE OR REPLACE FUNCTION select_prediction_candidate(", 1
+    )[1].split("$$;", 1)[0]
+    normalized = content.lower()
+
+    # Serialize concurrent selections on the parent prediction row before
+    # touching candidate rows.
+    parent_lock = function.index("FROM predictions AS p")
+    assert parent_lock < function.index("FOR UPDATE")
+    assert parent_lock < function.index("UPDATE prediction_candidates")
+
+    # Candidate ownership and chemical validation are enforced.
+    assert "c.prediction_id = p_prediction_id" in function
+    assert "c.chemical_valid IS TRUE" in function
+    assert "c.canonical_smiles IS NOT NULL" in function
+
+    # Every row-count outcome is checked, and both candidate flags and the
+    # legacy predictions.prediction column are updated in the same function.
+    assert (
+        "GET DIAGNOSTICS v_rows_cleared = ROW_COUNT" in function
+    )
+    assert "IF v_rows_cleared > 1 THEN" in function
+    assert function.count(
+        "GET DIAGNOSTICS v_rows_updated = ROW_COUNT"
+    ) >= 2
+    assert function.count("IF v_rows_updated <> 1 THEN") >= 2
+    assert "UPDATE prediction_candidates" in function
+    assert "SET is_selected = TRUE" in function
+    assert "UPDATE predictions AS p" in function
+    assert "SET prediction = v_product_smiles" in function
+    assert "RAISE EXCEPTION" in function
+
+    # The old unsafe selection SQL that trusted IDs without validation or row
+    # count checks is no longer documented as the selection procedure.
+    assert "SET prediction = (\n    SELECT product_smiles" not in content
+
+    for required in (
+        "roll back",
+        "belongs to prediction",
+        "passed chemical validation",
+        "exact row counts",
+        "atomic synchronization",
+        "concurrency",
+    ):
+        assert required in normalized
