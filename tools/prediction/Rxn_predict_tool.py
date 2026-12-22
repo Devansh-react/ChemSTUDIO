@@ -473,16 +473,26 @@ class ReactionPredictor:
             or ""
         )
         validation_result = validate_candidates(normalized, reactants)
-
-        if validation_result["no_valid_candidate"]:
-            raise PredictionAPIError(
-                "No chemically valid candidate was returned by the model."
-            )
-
         selected = validation_result["selected_candidate"]
+
         response_metadata = model_output.get("metadata")
         if not isinstance(response_metadata, dict):
             response_metadata = {}
+
+        candidate_rows = validation_result["candidates"]
+        invalid_ranks = [
+            candidate["model_rank"]
+            for candidate in validation_result["invalid_candidates"]
+        ]
+        duplicate_ranks = [
+            candidate["model_rank"]
+            for candidate in candidate_rows
+            if candidate.get("is_duplicate")
+        ]
+        selected_smiles = selected["smiles"] if selected else None
+        selected_canonical = (
+            selected["canonical_smiles"] if selected else None
+        )
 
         metadata = {
             "model": model_output.get("model") or self.model_name,
@@ -499,30 +509,59 @@ class ReactionPredictor:
             ),
             "resolved_reagents": self.resolved_reagents,
             "task": model_output.get("task"),
-            "candidates": validation_result["candidates"],
+            "candidates": candidate_rows,
             "candidate_count": response_metadata.get(
                 "candidate_count", len(normalized)
             ),
-            "selected_model_rank": selected["model_rank"],
-            "selected_model_score": selected["model_score"],
+            "selected_model_rank": (
+                selected["model_rank"] if selected else None
+            ),
+            "selected_model_score": (
+                selected["model_score"] if selected else None
+            ),
+            "selected_smiles": selected_smiles,
+            "selected_canonical_smiles": selected_canonical,
             "candidates_validated": len(
                 validation_result["valid_candidates"]
             ),
             "candidates_invalid": len(
                 validation_result["invalid_candidates"]
             ),
-            "candidates_duplicate": sum(
-                1
-                for c in validation_result["candidates"]
-                if c.get("is_duplicate")
-            ),
+            "candidates_duplicate": len(duplicate_ranks),
             "candidate_validation": {
                 "no_valid_candidate": validation_result[
                     "no_valid_candidate"
                 ],
+                "total_candidates": len(candidate_rows),
+                "valid_candidate_count": len(
+                    validation_result["valid_candidates"]
+                ),
+                "invalid_candidate_count": len(
+                    validation_result["invalid_candidates"]
+                ),
+                "duplicate_candidate_count": len(duplicate_ranks),
+                "selected_model_rank": (
+                    selected["model_rank"] if selected else None
+                ),
+                "selected_model_score": (
+                    selected["model_score"] if selected else None
+                ),
+                "selected_smiles": selected_smiles,
+                "selected_canonical_smiles": selected_canonical,
+                "invalid_candidate_ranks": invalid_ranks,
+                "duplicate_candidate_ranks": duplicate_ranks,
                 "duplicate_groups": validation_result["duplicate_groups"],
             },
         }
+
+        if selected is None:
+            # Preserve the full candidate audit metadata on the controlled
+            # failure so callers can inspect rejected candidates; no candidate
+            # may become the final prediction when none is chemically valid.
+            raise PredictionAPIError(
+                "No chemically valid candidate was returned by the model.",
+                details={"prediction_metadata": metadata},
+            )
 
         return {
             "success": True,
@@ -530,7 +569,7 @@ class ReactionPredictor:
             "confidence": None,
             "mechanism": self.request.get("mechanism"),
             "error": None,
-            "candidates": validation_result["candidates"],
+            "candidates": candidate_rows,
             "prediction_metadata": metadata,
         }
 

@@ -191,11 +191,17 @@ def predict_reaction(state: State):
             "error_type": type(error).__name__,
         }
         logger.warning("Prediction model unavailable: %s", failure)
+        failure_metadata = None
+        if isinstance(error, PredictionAPIError):
+            details = getattr(error, "details", None) or {}
+            candidate_metadata = details.get("prediction_metadata")
+            if isinstance(candidate_metadata, dict):
+                failure_metadata = candidate_metadata
         return {
             "prediction": None,
             "confidence": None,
             "mechanism": mechanism,
-            "prediction_metadata": None,
+            "prediction_metadata": failure_metadata,
             "prediction_failure": failure,
             "warnings": state.get("warnings", []) + [
                 "Prediction service unavailable."

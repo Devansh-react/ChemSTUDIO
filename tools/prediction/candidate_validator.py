@@ -5,10 +5,15 @@ canonicalizes them with RDKit, detects duplicate canonical products, and
 selects the best chemically valid candidate. No arbitrary carbon-count,
 atom-count, or mechanism-based rejection rules are introduced beyond the
 existing RDKit validation utilities.
+
+Every generated candidate is retained in the audit output, including
+malformed, chemically invalid, reactant-identical, and duplicate candidates.
+Invalid or rejected candidates are never eligible for selection.
 """
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from tools.chemistry.RDKit_tool import validate_smiles
@@ -29,8 +34,10 @@ def _reactant_fragments(reactant_smiles: str) -> list[str]:
 
     Handles dot-separated multi-fragment reactant strings correctly.
     """
+    if not isinstance(reactant_smiles, str):
+        return []
     fragments: list[str] = []
-    for fragment in (reactant_smiles or "").split("."):
+    for fragment in reactant_smiles.split("."):
         canonical = _canonical_fragment(fragment.strip())
         if canonical:
             fragments.append(canonical)
@@ -38,57 +45,91 @@ def _reactant_fragments(reactant_smiles: str) -> list[str]:
 
 
 def validate_candidate(
-    product_smiles: str,
+    product_smiles: Any,
     reactant_smiles: str,
 ) -> dict[str, Any]:
     """Validate a single product candidate using RDKit.
 
     Performs SMILES parsing, canonicalization, sanitization, and reactant
-    duplicate detection. Does not introduce carbon-count, atom-count, or
-    mechanism-based rejection rules.
+    duplicate detection. The ``is_valid`` flag returned by ``validate_smiles``
+    is authoritative: radical species, atom-limit violations, sanitization
+    failures, and other RDKit-reported errors make a candidate invalid even
+    when a canonical SMILES could be generated.
 
     Returns a dict with keys:
-        rdkit_parse_valid, canonicalization_valid, is_empty,
-        is_reactant_duplicate, canonical_smiles, reasons
+        rdkit_parse_valid, canonicalization_valid, smiles_is_valid,
+        is_empty, is_malformed, is_reactant_duplicate, is_valid,
+        canonical_smiles, reasons
     """
     result: dict[str, Any] = {
         "rdkit_parse_valid": False,
         "canonicalization_valid": False,
+        "smiles_is_valid": False,
         "is_empty": False,
+        "is_malformed": False,
         "is_reactant_duplicate": False,
+        "is_valid": False,
         "canonical_smiles": None,
         "reasons": [],
     }
 
-    if not product_smiles or not product_smiles.strip():
+    if product_smiles is None:
+        result["is_malformed"] = True
+        result["reasons"].append("missing_smiles")
+        return result
+
+    if not isinstance(product_smiles, str):
+        result["is_malformed"] = True
+        result["reasons"].append(
+            "malformed_smiles: expected a SMILES string"
+        )
+        return result
+
+    if not product_smiles.strip():
         result["is_empty"] = True
         result["reasons"].append("empty_smiles")
         return result
 
-    # Reuse existing RDKit validation utility for parsing, sanitization,
-    # and canonicalization.
-    smiles_validation = validate_smiles(product_smiles)
-
-    if not smiles_validation.get("canonical_smiles"):
-        # Parsing failed; collect any reported errors.
-        result["reasons"].extend(
-            smiles_validation.get("errors", []) or ["invalid_smiles"]
+    # Reuse the existing RDKit validation utility for parsing, sanitization,
+    # error reporting, and canonicalization.
+    try:
+        smiles_validation = validate_smiles(product_smiles)
+    except Exception as error:  # pragma: no cover - defensive boundary
+        result["reasons"].append(
+            f"smiles_validation_exception: {type(error).__name__}"
         )
         return result
 
-    result["rdkit_parse_valid"] = True
-    canonical = smiles_validation["canonical_smiles"]
-    result["canonical_smiles"] = canonical
-    result["canonicalization_valid"] = True
+    if not isinstance(smiles_validation, dict):
+        result["reasons"].append("smiles_validation_failed")
+        return result
 
-    # Collect non-empty error reasons from the existing validator, skipping
-    # the empty/invalid syntax messages already handled above.
-    for error in smiles_validation.get("errors", []):
-        if error and error not in (
-            "Empty SMILES string.",
-            "Invalid SMILES syntax.",
-        ):
+    reported_errors = [
+        str(error).strip()
+        for error in (smiles_validation.get("errors") or [])
+        if str(error).strip()
+    ]
+    smiles_is_valid = bool(smiles_validation.get("is_valid"))
+    result["smiles_is_valid"] = smiles_is_valid
+
+    canonical = smiles_validation.get("canonical_smiles")
+    if not canonical:
+        # Parsing failed; collect any reported errors.
+        result["reasons"].extend(reported_errors or ["invalid_smiles"])
+        return result
+
+    result["rdkit_parse_valid"] = True
+    result["canonicalization_valid"] = True
+    result["canonical_smiles"] = canonical
+
+    # Preserve every error reported by the shared validator (radicals,
+    # atom-limit, sanitization, MolStandardize errors, etc.).
+    for error in reported_errors:
+        if error not in result["reasons"]:
             result["reasons"].append(error)
+
+    if not smiles_is_valid and not result["reasons"]:
+        result["reasons"].append("smiles_validation_failed")
 
     # Reactant/product comparison: reject if product matches any reactant
     # fragment. This is not a carbon-count or mechanism-based rule.
@@ -99,31 +140,96 @@ def validate_candidate(
             f"no_reaction: product matches reactant {canonical}"
         )
 
+    result["is_valid"] = bool(
+        result["rdkit_parse_valid"]
+        and result["canonicalization_valid"]
+        and result["smiles_is_valid"]
+        and not result["is_empty"]
+        and not result["is_malformed"]
+        and not result["is_reactant_duplicate"]
+        and not result["reasons"]
+    )
+
     return result
 
 
+def _field_reasons(candidate: Any) -> list[str]:
+    """Return structural metadata errors for a raw model candidate."""
+    reasons: list[str] = []
+    if not isinstance(candidate, dict):
+        return ["malformed_candidate: expected an object"]
+
+    if "model_rank" not in candidate:
+        reasons.append("missing_model_rank")
+    else:
+        rank = candidate.get("model_rank")
+        if isinstance(rank, bool) or not isinstance(rank, int) or rank < 1:
+            reasons.append("malformed_model_rank: expected a positive integer")
+
+    if "smiles" not in candidate or candidate.get("smiles") is None:
+        reasons.append("missing_smiles")
+
+    if "model_score" not in candidate:
+        reasons.append("missing_model_score")
+    else:
+        score = candidate.get("model_score")
+        if isinstance(score, bool) or not isinstance(score, (int, float)):
+            reasons.append(
+                "malformed_model_score: expected a finite number"
+            )
+        else:
+            try:
+                finite = math.isfinite(float(score))
+            except (OverflowError, TypeError, ValueError):
+                finite = False
+            if not finite:
+                reasons.append(
+                    "malformed_model_score: expected a finite number"
+                )
+
+    return reasons
+
+
 def _enhance_candidate(
-    candidate: dict[str, Any],
+    candidate: Any,
     validation: dict[str, Any],
+    field_reasons: list[str] | None = None,
 ) -> dict[str, Any]:
     """Merge validation results into a candidate dict.
 
-    Preserves original model rank, raw score, and original SMILES. Adds
-    canonical SMILES, chemical validity flag, validation details, and
-    duplicate bookkeeping fields.
+    Preserves original model rank, raw score, and original SMILES exactly as
+    returned by the model. Adds canonical SMILES, chemical validity flag,
+    rejection reason, validation details, and duplicate bookkeeping fields.
     """
+    original = candidate if isinstance(candidate, dict) else {}
+    field_reasons = field_reasons or []
+    merged_validation = dict(validation)
+    reasons = list(merged_validation.get("reasons") or [])
+    for reason in field_reasons:
+        if reason not in reasons:
+            reasons.append(reason)
+    merged_validation["reasons"] = reasons
+    merged_validation["metadata_valid"] = not bool(field_reasons)
+    merged_validation["is_valid"] = bool(
+        merged_validation.get("is_valid") and not field_reasons
+    )
+
+    chemical_valid = bool(merged_validation["is_valid"])
+    rejection_reason: str | None = None
+    if not chemical_valid:
+        rejection_reason = (
+            "; ".join(reasons) if reasons else "candidate_rejected"
+        )
+
     return {
-        "model_rank": candidate.get("model_rank"),
-        "smiles": candidate.get("smiles"),
-        "model_score": candidate.get("model_score"),
-        "canonical_smiles": validation.get("canonical_smiles"),
-        "chemical_valid": bool(
-            validation.get("rdkit_parse_valid")
-            and validation.get("canonicalization_valid")
-            and not validation.get("is_empty")
-            and not validation.get("is_reactant_duplicate")
-        ),
-        "validation_results": validation,
+        "model_rank": original.get("model_rank"),
+        "smiles": original.get("smiles"),
+        "model_score": original.get("model_score"),
+        "canonical_smiles": merged_validation.get("canonical_smiles"),
+        "chemical_valid": chemical_valid,
+        "rejected": not chemical_valid,
+        "rejection_reason": rejection_reason,
+        "validation_results": merged_validation,
         "is_duplicate": False,
         "duplicate_of_rank": None,
     }
@@ -138,7 +244,9 @@ def validate_candidates(
     Parameters
     ----------
     candidates : list of dict
-        Each dict must contain ``model_rank``, ``smiles``, and ``model_score``.
+        Each dict is expected to contain ``model_rank``, ``smiles``, and
+        ``model_score``. Every supplied candidate is retained, even when it
+        is malformed, chemically invalid, a reactant duplicate, or a duplicate.
     reactants : str
         Dot-separated reactant SMILES string used for duplicate detection.
 
@@ -149,80 +257,80 @@ def validate_candidates(
         selected_candidate : dict | None  (lowest-rank valid non-duplicate)
         valid_candidates : list of dict  (chemically valid, non-duplicate)
         invalid_candidates : list of dict  (failed validation)
+        duplicate_candidates : list of dict  (valid duplicates)
         duplicate_groups : dict  {canonical_smiles: [duplicate_ranks]}
         no_valid_candidate : bool
     """
-    # Step 1: Validate each candidate independently.
+    if not isinstance(candidates, list):
+        candidates = []
+
+    # Step 1: Validate each candidate independently. Never drop a candidate.
     enhanced: list[dict[str, Any]] = []
     for candidate in candidates:
+        original = candidate if isinstance(candidate, dict) else {}
         validation = validate_candidate(
-            candidate.get("smiles", ""),
+            original.get("smiles"),
             reactants,
         )
-        enhanced.append(_enhance_candidate(candidate, validation))
+        enhanced.append(
+            _enhance_candidate(
+                candidate,
+                validation,
+                _field_reasons(candidate),
+            )
+        )
 
     # Step 2: Deduplicate valid candidates by canonical SMILES.
-    # Keep the lowest model_rank for each canonical SMILES.
-    canonical_to_best: dict[str, dict[str, Any]] = {}
-    duplicate_groups: dict[str, list[int]] = {}
-
+    # Keep the lowest model_rank for each canonical SMILES and retain every
+    # duplicate with explicit metadata pointing at the group leader.
+    valid_by_canonical: dict[str, list[dict[str, Any]]] = {}
     for cand in enhanced:
-        canonical = cand.get("canonical_smiles")
-        if not canonical or not cand.get("chemical_valid"):
+        if not cand.get("chemical_valid"):
             continue
+        canonical = cand.get("canonical_smiles")
+        if not canonical:
+            continue
+        valid_by_canonical.setdefault(canonical, []).append(cand)
 
-        if canonical not in canonical_to_best:
-            canonical_to_best[canonical] = cand
-        else:
-            existing = canonical_to_best[canonical]
-            existing_rank = existing.get("model_rank") or 0
-            new_rank = cand.get("model_rank") or 0
-            if new_rank < existing_rank:
-                # New candidate has lower rank; it becomes the best.
-                # The old best becomes a duplicate of the new one.
-                old_best = canonical_to_best[canonical]
-                old_best["is_duplicate"] = True
-                old_best["duplicate_of_rank"] = cand.get("model_rank")
-                old_rank = old_best.get("model_rank")
-                duplicate_groups.setdefault(canonical, []).append(old_rank)
-                canonical_to_best[canonical] = cand
-                cand["is_duplicate"] = False
-                cand["duplicate_of_rank"] = None
-            else:
-                # New candidate is a duplicate of the existing best.
-                cand["is_duplicate"] = True
-                cand["duplicate_of_rank"] = existing.get("model_rank")
-                duplicate_groups.setdefault(canonical, []).append(
-                    cand.get("model_rank")
-                )
+    duplicate_groups: dict[str, list[int]] = {}
+    for canonical, group in valid_by_canonical.items():
+        ordered = sorted(group, key=lambda c: c["model_rank"])
+        leader = ordered[0]
+        duplicate_ranks: list[int] = []
+        for duplicate in ordered[1:]:
+            duplicate["is_duplicate"] = True
+            duplicate["duplicate_of_rank"] = leader["model_rank"]
+            duplicate_ranks.append(duplicate["model_rank"])
+        if duplicate_ranks:
+            leader["is_duplicate"] = False
+            leader["duplicate_of_rank"] = None
+            leader["validation_results"]["duplicate_of_ranks"] = (
+                duplicate_ranks
+            )
+            leader["validation_results"][
+                "is_duplicate_group_leader"
+            ] = True
+            duplicate_groups[canonical] = duplicate_ranks
 
     # Step 3: Classify candidates.
     valid_candidates: list[dict[str, Any]] = []
     invalid_candidates: list[dict[str, Any]] = []
+    duplicate_candidates: list[dict[str, Any]] = []
 
     for cand in enhanced:
-        if cand.get("chemical_valid") and not cand.get("is_duplicate"):
-            valid_candidates.append(cand)
-        elif not cand.get("chemical_valid"):
+        if not cand.get("chemical_valid"):
             invalid_candidates.append(cand)
+        elif cand.get("is_duplicate"):
+            duplicate_candidates.append(cand)
+        else:
+            valid_candidates.append(cand)
 
     # Step 4: Select the lowest-rank valid non-duplicate candidate.
     selected_candidate: dict[str, Any] | None = None
     if valid_candidates:
         selected_candidate = min(
-            valid_candidates, key=lambda c: c.get("model_rank") or 0
+            valid_candidates, key=lambda c: c["model_rank"]
         )
-
-    # Step 5: Record duplicate ranks on the retained candidate.
-    for canonical, duplicate_ranks in duplicate_groups.items():
-        best = canonical_to_best.get(canonical)
-        if best:
-            best["validation_results"]["duplicate_of_ranks"] = (
-                duplicate_ranks
-            )
-            best["validation_results"][
-                "is_duplicate_group_leader"
-            ] = True
 
     no_valid_candidate = selected_candidate is None
 
@@ -231,6 +339,7 @@ def validate_candidates(
         "selected_candidate": selected_candidate,
         "valid_candidates": valid_candidates,
         "invalid_candidates": invalid_candidates,
+        "duplicate_candidates": duplicate_candidates,
         "duplicate_groups": duplicate_groups,
         "no_valid_candidate": no_valid_candidate,
     }

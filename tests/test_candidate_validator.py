@@ -113,6 +113,8 @@ def test_radical_species_reported():
     result = validate_candidate("[CH3]", "CCO")
 
     assert result["rdkit_parse_valid"] is True
+    assert result["smiles_is_valid"] is False
+    assert result["is_valid"] is False
     # Radical species should produce an error reason.
     assert any("Radical" in r for r in result["reasons"])
 
@@ -549,6 +551,347 @@ def test_invalid_and_valid_candidates_not_merged():
     assert result["no_valid_candidate"] is True
     assert len(result["invalid_candidates"]) == 2
     assert len(result["candidates"]) == 2
+
+
+# ---------------------------------------------------------------------------
+# Final correction edge-case tests
+# ---------------------------------------------------------------------------
+
+
+def test_reactant_identical_candidate_is_retained_and_marked_rejected():
+    candidates = [
+        {"model_rank": 1, "smiles": "CCO", "model_score": -0.12},
+        {"model_rank": 2, "smiles": "CC=O", "model_score": -1.50},
+    ]
+    result = validate_candidates(candidates, "CCO")
+
+    # Rejected candidate is NOT deleted from the candidate list.
+    assert len(result["candidates"]) == 2
+    rejected = result["candidates"][0]
+    assert rejected["model_rank"] == 1
+    assert rejected["smiles"] == "CCO"
+    assert rejected["model_score"] == -0.12
+    assert rejected["canonical_smiles"] == "CCO"
+    assert rejected["chemical_valid"] is False
+    assert rejected["rejected"] is True
+    assert "no_reaction" in rejected["rejection_reason"]
+    assert rejected["validation_results"]["is_reactant_duplicate"] is True
+    assert [c["model_rank"] for c in result["invalid_candidates"]] == [1]
+
+    # Rejected candidate is never selected as the final prediction.
+    assert result["no_valid_candidate"] is False
+    assert result["selected_candidate"]["model_rank"] == 2
+    assert result["selected_candidate"]["smiles"] == "CC=O"
+
+
+def test_radical_candidate_is_retained_rejected_and_not_selected():
+    candidates = [
+        {"model_rank": 1, "smiles": "[CH3]", "model_score": -0.12},
+        {"model_rank": 2, "smiles": "CC=O", "model_score": -1.50},
+    ]
+    result = validate_candidates(candidates, "CCO")
+
+    assert len(result["candidates"]) == 2
+    radical = result["candidates"][0]
+    assert radical["chemical_valid"] is False
+    assert radical["rejected"] is True
+    assert radical["validation_results"]["smiles_is_valid"] is False
+    assert any(
+        "Radical" in reason
+        for reason in radical["validation_results"]["reasons"]
+    )
+    assert "Radical" in radical["rejection_reason"]
+    assert result["selected_candidate"]["model_rank"] == 2
+
+
+def test_atom_limit_error_is_respected_and_candidate_rejected():
+    oversized_smiles = "C" * 301
+    result = validate_candidate(oversized_smiles, "CCO")
+
+    assert result["rdkit_parse_valid"] is True
+    assert result["smiles_is_valid"] is False
+    assert result["is_valid"] is False
+    assert any(
+        "maximum atom limit" in reason for reason in result["reasons"]
+    )
+
+
+def test_sanitization_error_is_respected(monkeypatch):
+    import tools.prediction.candidate_validator as validator
+
+    def fake_validate_smiles(smiles):
+        return {
+            "is_valid": False,
+            "canonical_smiles": "CCO",
+            "errors": ["Sanitization error: bad valence"],
+            "warning": [],
+            "mol": None,
+        }
+
+    monkeypatch.setattr(validator, "validate_smiles", fake_validate_smiles)
+    result = validate_candidate("CCO", "CCBr")
+
+    assert result["rdkit_parse_valid"] is True
+    assert result["smiles_is_valid"] is False
+    assert result["is_valid"] is False
+    assert any("Sanitization error" in reason for reason in result["reasons"])
+
+
+def test_validate_smiles_exception_rejects_candidate(monkeypatch):
+    import tools.prediction.candidate_validator as validator
+
+    def broken_validate_smiles(smiles):
+        raise ValueError("sanitization exploded")
+
+    monkeypatch.setattr(validator, "validate_smiles", broken_validate_smiles)
+    result = validate_candidate("CCO", "CCBr")
+
+    assert result["is_valid"] is False
+    assert result["smiles_is_valid"] is False
+    assert any(
+        "smiles_validation_exception" in reason
+        for reason in result["reasons"]
+    )
+
+
+def test_validate_smiles_is_valid_false_without_errors_still_rejected(
+    monkeypatch,
+):
+    import tools.prediction.candidate_validator as validator
+
+    monkeypatch.setattr(
+        validator,
+        "validate_smiles",
+        lambda smiles: {
+            "is_valid": False,
+            "canonical_smiles": "CCO",
+            "errors": [],
+            "warning": [],
+            "mol": None,
+        },
+    )
+    result = validate_candidate("CCO", "CCBr")
+
+    assert result["smiles_is_valid"] is False
+    assert result["is_valid"] is False
+    assert "smiles_validation_failed" in result["reasons"]
+
+
+def test_missing_and_malformed_candidate_fields_are_retained():
+    candidates = [
+        {"model_rank": 1, "model_score": -0.10},  # missing smiles
+        {"model_rank": 2, "smiles": "CC=O"},  # missing score
+        {"smiles": "CC=O", "model_score": -0.20},  # missing rank
+        {"model_rank": 3, "smiles": 123, "model_score": -0.30},
+        "not-a-candidate-object",
+    ]
+    result = validate_candidates(candidates, "CCBr")
+
+    assert len(result["candidates"]) == 5
+    assert len(result["invalid_candidates"]) == 5
+    assert result["no_valid_candidate"] is True
+    assert result["selected_candidate"] is None
+    for cand in result["candidates"]:
+        assert cand["chemical_valid"] is False
+        assert cand["rejected"] is True
+        assert cand["rejection_reason"]
+
+    # Original supplied fields are preserved even for malformed entries.
+    assert result["candidates"][0]["model_rank"] == 1
+    assert result["candidates"][0]["model_score"] == -0.10
+    assert result["candidates"][0]["smiles"] is None
+    assert result["candidates"][3]["smiles"] == 123
+    assert result["candidates"][4]["model_rank"] is None
+
+
+def test_duplicate_metadata_preserved_with_all_candidates_retained():
+    candidates = [
+        {"model_rank": 1, "smiles": "CC=O", "model_score": -0.12},
+        {"model_rank": 2, "smiles": "O=CC", "model_score": -0.50},
+        {"model_rank": 3, "smiles": "CCC=O", "model_score": -1.50},
+    ]
+    result = validate_candidates(candidates, "CCBr")
+
+    assert len(result["candidates"]) == 3
+    assert result["selected_candidate"]["model_rank"] == 1
+    assert result["duplicate_groups"] == {"CC=O": [2]}
+    assert len(result["duplicate_candidates"]) == 1
+    duplicate = result["duplicate_candidates"][0]
+    assert duplicate["model_rank"] == 2
+    assert duplicate["smiles"] == "O=CC"
+    assert duplicate["canonical_smiles"] == "CC=O"
+    assert duplicate["is_duplicate"] is True
+    assert duplicate["duplicate_of_rank"] == 1
+    leader = result["candidates"][0]
+    assert leader["is_duplicate"] is False
+    assert leader["validation_results"]["is_duplicate_group_leader"] is True
+    assert leader["validation_results"]["duplicate_of_ranks"] == [2]
+
+
+def test_valid_product_not_rejected_by_carbon_count():
+    result = validate_candidate("CCCCCC", "CCO")
+
+    assert result["is_valid"] is True
+    assert result["canonical_smiles"] == "CCCCCC"
+    assert result["reasons"] == []
+
+
+def _t5v2_predictor(monkeypatch):
+    from tools.prediction.Rxn_predict_tool import ReactionPredictor
+
+    monkeypatch.setenv("REACTION_T5V2_ENDPOINT", "https://t5v2.example")
+    return ReactionPredictor(
+        {
+            "canonical_smiles": "CCBr",
+            "original_smiles": "CCBr",
+            "conditions": {"solvent": "DMF"},
+        }
+    )
+
+
+def test_postprocess_empty_model_response_raises_controlled_error(
+    monkeypatch,
+):
+    from tools.prediction.Rxn_predict_tool import PredictionAPIError
+
+    predictor = _t5v2_predictor(monkeypatch)
+    try:
+        with pytest.raises(PredictionAPIError, match="no predictions"):
+            predictor._postprocess_t5v2({"success": True, "candidates": []})
+    finally:
+        predictor.close()
+
+
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        "not-an-object",
+        {"smiles": "CC=O", "score": -0.1},
+        {"model_rank": 0, "smiles": "CC=O", "model_score": -0.1},
+        {"model_rank": 1, "smiles": "", "model_score": -0.1},
+        {"model_rank": 1, "smiles": "CC=O", "model_score": "bad"},
+        {"model_rank": 1, "smiles": "CC=O", "model_score": float("nan")},
+    ],
+)
+def test_postprocess_malformed_candidate_fields_raise_controlled_error(
+    monkeypatch, candidate
+):
+    from tools.prediction.Rxn_predict_tool import PredictionAPIError
+
+    predictor = _t5v2_predictor(monkeypatch)
+    try:
+        with pytest.raises(PredictionAPIError, match="malformed response"):
+            predictor._postprocess_t5v2(
+                {"success": True, "candidates": [candidate]}
+            )
+    finally:
+        predictor.close()
+
+
+def test_postprocess_retains_rejected_candidates_and_selects_valid(
+    monkeypatch,
+):
+    predictor = _t5v2_predictor(monkeypatch)
+    try:
+        result = predictor._postprocess_t5v2(
+            {
+                "success": True,
+                "model": "ReactionT5v2-test",
+                "task": "forward",
+                "candidates": [
+                    {
+                        "model_rank": 1,
+                        "smiles": "CCBr",
+                        "model_score": -0.1,
+                    },
+                    {
+                        "model_rank": 2,
+                        "smiles": "not a smiles",
+                        "model_score": -0.2,
+                    },
+                    {
+                        "model_rank": 3,
+                        "smiles": "CC=O",
+                        "model_score": -0.3,
+                    },
+                    {
+                        "model_rank": 4,
+                        "smiles": "O=CC",
+                        "model_score": -0.4,
+                    },
+                    {
+                        "model_rank": 5,
+                        "smiles": "CCC=O",
+                        "model_score": -0.5,
+                    },
+                ],
+            }
+        )
+    finally:
+        predictor.close()
+
+    assert result["prediction"] == "CC=O"
+    metadata = result["prediction_metadata"]
+    rows = metadata["candidates"]
+    assert len(rows) == 5
+    assert [row["model_rank"] for row in rows] == [1, 2, 3, 4, 5]
+    assert rows[0]["chemical_valid"] is False
+    assert rows[0]["rejected"] is True
+    assert "no_reaction" in rows[0]["rejection_reason"]
+    assert rows[1]["chemical_valid"] is False
+    assert rows[1]["rejection_reason"]
+    assert rows[2]["chemical_valid"] is True
+    assert rows[3]["is_duplicate"] is True
+    assert rows[3]["duplicate_of_rank"] == 3
+    assert rows[4]["chemical_valid"] is True
+
+    validation = metadata["candidate_validation"]
+    assert validation["no_valid_candidate"] is False
+    assert validation["selected_model_rank"] == 3
+    assert validation["selected_smiles"] == "CC=O"
+    assert validation["selected_canonical_smiles"] == "CC=O"
+    assert validation["invalid_candidate_ranks"] == [1, 2]
+    assert validation["duplicate_candidate_ranks"] == [4]
+    assert validation["duplicate_groups"] == {"CC=O": [4]}
+
+
+def test_postprocess_no_valid_candidate_preserves_audit_candidates(
+    monkeypatch,
+):
+    from tools.prediction.Rxn_predict_tool import PredictionAPIError
+
+    predictor = _t5v2_predictor(monkeypatch)
+    try:
+        with pytest.raises(
+            PredictionAPIError,
+            match="No chemically valid candidate",
+        ) as excinfo:
+            predictor._postprocess_t5v2(
+                {
+                    "success": True,
+                    "candidates": [
+                        {
+                            "model_rank": 1,
+                            "smiles": "CCBr",
+                            "model_score": -0.1,
+                        },
+                        {
+                            "model_rank": 2,
+                            "smiles": "not a smiles",
+                            "model_score": -0.2,
+                        },
+                    ],
+                }
+            )
+    finally:
+        predictor.close()
+
+    metadata = excinfo.value.details["prediction_metadata"]
+    assert metadata["selected_model_rank"] is None
+    assert metadata["selected_smiles"] is None
+    assert metadata["candidate_validation"]["no_valid_candidate"] is True
+    assert len(metadata["candidates"]) == 2
+    assert all(row["rejected"] for row in metadata["candidates"])
 
 
 if __name__ == "__main__":
