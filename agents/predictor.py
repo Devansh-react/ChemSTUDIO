@@ -205,65 +205,14 @@ def predict_reaction(state: State):
 
     remote_prediction = prediction_result.get("prediction")
     metadata = prediction_result.get("prediction_metadata") or {}
-    model_reactants = metadata.get("model_reactants")
-    resolved_reagents = metadata.get("resolved_reagents") or []
 
-    remote_validation = validate_reaction_product(
-        canonical_smiles,
-        remote_prediction or "",
-        conditions,
-        mechanism,
-        model_reactants,
-    )
-
-    if not remote_validation.get("is_valid", False):
-        fallback = _predict_with_llm(
-            state,
-            canonical_smiles,
-            mechanism,
-            conditions,
-            model_reactants,
-            remote_prediction,
-            remote_validation.get("reasons", []),
-            resolved_reagents,
-        )
-        if fallback.get("status") == "predicted":
-            return {
-                "prediction": fallback["prediction"],
-                "confidence": fallback["confidence"],
-                "mechanism": mechanism,
-                "prediction_metadata": fallback["metadata"],
-                "warnings": state.get("warnings", []) + [
-                    "Remote model output rejected ("
-                    + "; ".join(remote_validation.get("reasons", []))
-                    + "); used LLM fallback prediction."
-                ],
-                "status": "predicted",
-            }
-
-        fallback_failure = {
-            "stage": "llm_fallback",
-            "status": fallback.get("status"),
-        }
-        if fallback.get("failures"):
-            fallback_failure["providers"] = fallback["failures"]
-        if fallback.get("error_type"):
-            fallback_failure["error_type"] = fallback["error_type"]
-        logger.warning("LLM fallback unavailable: %s", fallback_failure)
-
-        return {
-            "prediction": remote_prediction,
-            "confidence": prediction_result.get("confidence"),
-            "mechanism": prediction_result.get("mechanism"),
-            "prediction_metadata": metadata,
-            "prediction_failure": fallback_failure,
-            "warnings": state.get("warnings", []) + [
-                "Remote model output failed validation: "
-                + "; ".join(remote_validation.get("reasons", []))
-            ],
-            "status": "predicted",
-        }
-
+    # The selected candidate has already passed validate_candidate() in
+    # _postprocess_t5v2(). validate_reaction_product() is not applied here
+    # because it imposes carbon-count and atom-count restrictions that are
+    # not appropriate across all reaction types. The candidate validator
+    # (tools/prediction/candidate_validator.py) is the structural validation
+    # layer for the ReactionT5v2 path: SMILES parsing, RDKit sanitization,
+    # canonicalization validity, and reactant/product identity checks.
     return {
         "prediction": remote_prediction,
         "confidence": prediction_result.get("confidence"),

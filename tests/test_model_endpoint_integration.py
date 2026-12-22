@@ -246,7 +246,7 @@ def test_prediction_service_failure_is_distinct_from_invalid_chemistry(
             200,
             {
                 "success": True,
-                "prediction": "COc1ccc(O)cc1",
+                "prediction": "not a smiles",
                 "confidence": 0.9,
             },
         )
@@ -265,8 +265,9 @@ def test_prediction_service_failure_is_distinct_from_invalid_chemistry(
         for warning in failure["warnings"]
     )
 
-    assert invalid["prediction"] == "COc1ccc(O)cc1"
+    assert invalid["prediction"] == "not a smiles"
     assert invalid["verification"]["results"]["product_validation"] is False
     assert any(
-        "failed validation" in warning for warning in invalid["warnings"]
+        "Product validation failed" in warning
+        for warning in invalid["warnings"]
     )

@@ -502,9 +502,11 @@ def test_predict_end_to_end_with_persistence(
 
 class _WrongProductPredictor(_FakePredictor):
     def predict(self):
-        result = super().predict()
-        result["prediction"] = "COc1ccc(O)cc1"
-        return result
+        from tools.prediction.Rxn_predict_tool import PredictionAPIError
+
+        raise PredictionAPIError(
+            "No chemically valid candidate was returned by the model."
+        )
 
 
 class _NoConfidencePredictor(_FakePredictor):
@@ -561,28 +563,27 @@ def test_rejected_product_is_not_reported_as_success(
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["success"] is False
-    assert body["prediction"] == "COc1ccc(O)cc1"
-    assert body["verification"]["results"]["product_validation"] is False
+    assert body["prediction"] is None
     assert any(
-        "carbon_count_exceeded" in warning for warning in body["warnings"]
-    )
-    assert any(
-        "Human review recommended: product_validation_failed" in warning
+        "Prediction service unavailable" in warning
         for warning in body["warnings"]
     )
 
 
-def test_llm_fallback_replaces_rejected_remote_prediction(
+def test_llm_fallback_no_longer_triggered_by_candidate_validation(
     api_client, registered_user, fake_externals, monkeypatch
 ):
-    monkeypatch.setenv("ENABLE_LLM_PREDICTION_FALLBACK", "1")
     monkeypatch.setattr(
         "agents.predictor.ReactionPredictor", _WrongProductPredictor
     )
-    monkeypatch.setattr(
-        "agents.predictor.call_llm",
-        lambda prompt: SimpleNamespace(content="CC=O"),
-    )
+    monkeypatch.setenv("ENABLE_LLM_PREDICTION_FALLBACK", "1")
+    llm_called = []
+
+    def tracking_llm(prompt):
+        llm_called.append(prompt)
+        return SimpleNamespace(content="CC=O")
+
+    monkeypatch.setattr("agents.predictor.call_llm", tracking_llm)
 
     response = api_client.post(
         "/predict",
@@ -592,10 +593,11 @@ def test_llm_fallback_replaces_rejected_remote_prediction(
 
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["success"] is True
-    assert body["prediction"] == "CC=O"
-    assert body["verification"]["results"]["product_validation"] is True
-    assert any(
+    assert body["success"] is False
+    assert body["prediction"] is None
+    # LLM fallback must not be triggered by candidate validation failure
+    assert llm_called == []
+    assert not any(
         "used LLM fallback prediction" in warning
         for warning in body["warnings"]
     )

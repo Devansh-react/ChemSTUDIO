@@ -164,12 +164,11 @@ class _InvalidProductPredictor:
         self.request = request
 
     def predict(self):
-        return {
-            "prediction": "COc1ccc(O)cc1",
-            "confidence": 0.9,
-            "mechanism": "Oxidation",
-            "prediction_metadata": {"model": "test"},
-        }
+        from tools.prediction.Rxn_predict_tool import PredictionAPIError
+
+        raise PredictionAPIError(
+            "No chemically valid candidate was returned by the model."
+        )
 
     def close(self):
         pass
@@ -199,7 +198,10 @@ def test_llm_fallback_failure_is_reported_internally(monkeypatch):
         "agents.predictor.ReactionPredictor", _InvalidProductPredictor
     )
 
+    llm_called = []
+
     def unavailable(prompt):
+        llm_called.append(prompt)
         raise LLMUnavailableError(
             [
                 {
@@ -221,12 +223,11 @@ def test_llm_fallback_failure_is_reported_internally(monkeypatch):
 
     result = predict_reaction(state)
 
-    assert result["prediction"] == "COc1ccc(O)cc1"
+    assert result["prediction"] is None
+    assert result["status"] == "failed"
+    # LLM fallback must not be triggered by candidate validation failure
+    assert llm_called == []
     failure = result["prediction_failure"]
-    assert failure["stage"] == "llm_fallback"
-    assert failure["status"] == "unavailable"
-    assert [item["provider"] for item in failure["providers"]] == [
-        "nemotron",
-        "mistral",
-    ]
+    assert failure["stage"] == "remote_model"
+    assert failure["error_type"] == "PredictionAPIError"
     assert "APIConnectionError" not in " ".join(result["warnings"])

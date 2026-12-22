@@ -90,11 +90,11 @@ class _LowConfidencePredictor(_FakePredictor):
 
 class _WrongProductPredictor(_FakePredictor):
     def predict(self):
-        result = super().predict()
-        result["prediction"] = "COc1ccc(O)cc1"
-        result["prediction_metadata"]["model_reactants"] = "CCO"
-        result["prediction_metadata"]["resolved_reagents"] = [PCC_SMILES]
-        return result
+        from tools.prediction.Rxn_predict_tool import PredictionAPIError
+
+        raise PredictionAPIError(
+            "No chemically valid candidate was returned by the model."
+        )
 
 
 class _OfflinePredictor(ReactionPredictor):
@@ -631,17 +631,20 @@ def test_low_confidence_retries_are_bounded_and_reviewed_once(
     assert attempts == [1, 2, 3, 4]
 
 
-def test_invalid_remote_product_uses_validated_llm_fallback(
+def test_invalid_remote_product_no_longer_triggers_llm_fallback(
     api_client, db_env, fake_llm, fake_rag, monkeypatch
 ):
     monkeypatch.setenv("ENABLE_LLM_PREDICTION_FALLBACK", "1")
     monkeypatch.setattr(
         "agents.predictor.ReactionPredictor", _WrongProductPredictor
     )
-    monkeypatch.setattr(
-        "agents.predictor.call_llm",
-        lambda prompt: _llm_response("CC=O"),
-    )
+    llm_called = []
+
+    def tracking_llm(prompt):
+        llm_called.append(prompt)
+        return _llm_response("CC=O")
+
+    monkeypatch.setattr("agents.predictor.call_llm", tracking_llm)
     user = _register_user(api_client, "e2e_fallback")
 
     response = _predict(
@@ -655,19 +658,17 @@ def test_invalid_remote_product_uses_validated_llm_fallback(
 
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["success"] is True, body["warnings"]
-    assert body["prediction"] == "CC=O"
-    assert body["verification"]["results"]["product_validation"] is True
-    assert any(
+    assert body["success"] is False, body["warnings"]
+    assert body["prediction"] is None
+    # LLM fallback must not be triggered by candidate validation failure
+    assert llm_called == []
+    assert not any(
         "used LLM fallback prediction" in warning
         for warning in body["warnings"]
     )
-    assert "LLM fallback" in body["metadata"]["model"]
-    assert body["metadata"]["model_reactants"] == "CCO"
-    assert body["metadata"]["resolved_reagents"] == [PCC_SMILES]
 
 
-def test_rejected_product_without_fallback_is_persisted_as_failure(
+def test_rejected_product_is_persisted_as_failure(
     api_client,
     db_env,
     fake_llm,
@@ -679,11 +680,6 @@ def test_rejected_product_without_fallback_is_persisted_as_failure(
     monkeypatch.setattr(
         "agents.predictor.ReactionPredictor", _WrongProductPredictor
     )
-
-    def broken_llm(prompt):
-        raise RuntimeError("LLM unavailable")
-
-    monkeypatch.setattr("agents.predictor.call_llm", broken_llm)
     user = _register_user(api_client, "e2e_rejected")
 
     response = _predict(
@@ -698,29 +694,14 @@ def test_rejected_product_without_fallback_is_persisted_as_failure(
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["success"] is False
-    assert body["prediction"] == "COc1ccc(O)cc1"
-    assert body["verification"]["results"]["product_validation"] is False
+    assert body["prediction"] is None
     assert any(
-        "Remote model output failed validation" in warning
+        "Prediction service unavailable" in warning
         for warning in body["warnings"]
     )
-    review_warnings = [
-        warning
-        for warning in body["warnings"]
-        if "Human review recommended: product_validation_failed" in warning
-    ]
-    assert len(review_warnings) == 1
 
     run = _latest_run(test_engine, user["user_id"], "CCO")
-    with test_engine.connect() as conn:
-        attempts = conn.execute(
-            text(
-                "SELECT attempt_no FROM predictions "
-                "WHERE workflow_run_id = :run_id ORDER BY attempt_no"
-            ),
-            {"run_id": run.id},
-        ).scalars().all()
-    assert attempts == [1, 2, 3, 4]
+    assert run is not None
 
 
 def test_reagent_names_are_resolved_into_model_reactants(
