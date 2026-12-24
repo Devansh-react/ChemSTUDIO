@@ -52,5 +52,6 @@ def create_prediction_state(
 
         "status": "initialized",
         "current_agent": "supervisor",
+        "workflow_error": None,
         "messages": [],
     }
