@@ -285,11 +285,29 @@ async def predict(
     finally:
         await db.close()
 
+    return _build_prediction_response(result)
+
+
+def _build_prediction_response(result: dict) -> PredictionResponse:
+    """Build the API response from the completed workflow state.
+
+    Legacy prediction metadata fields are preserved unchanged. ProductRanker
+    ranking, ranked-selection, and verification metadata are additive so
+    clients can trace which candidate was selected and why.
+    """
     metadata = {
         **(result.get("prediction_metadata") or {}),
         "document_ids": result.get("document_ids", []),
         "ingestion_results": result.get("ingestion_results", []),
         "retrieved_context": result.get("retrieved_context", []),
+        "product_ranking": result.get("product_ranking"),
+        "product_ranking_version": result.get("product_ranking_version"),
+        "product_ranking_method": result.get("product_ranking_method"),
+        "original_prediction": result.get("original_prediction"),
+        "selected_candidate": result.get("selected_candidate"),
+        "selection_metadata": result.get("selection_metadata"),
+        "verification_metadata": result.get("verification_metadata"),
+        "verification_status": result.get("verification_status"),
     }
     validation_results = result.get("validation_results") or {}
     product_valid = validation_results.get("product_validation", True)
@@ -301,6 +319,7 @@ async def predict(
         mechanism=result.get("mechanism"),
         explanation=result.get("explanation_report"),
         verification={
+            "status": result.get("verification_status"),
             "results": result.get("validation_results"),
             "scores": result.get("validation_scores"),
         },

@@ -469,6 +469,16 @@ def test_predict_end_to_end_with_persistence(
     assert body["explanation"] == "Mock explanation report."
     assert body["verification"]["results"]["product_validation"] is True
     assert body["verification"]["scores"]["mechanism_score"] == pytest.approx(0.9)
+    # Legacy fake-predictor metadata has no candidate list: ProductRanker
+    # emits an empty ranking and the verifier keeps the legacy verified path.
+    assert body["verification"]["status"] == "verified"
+    assert body["metadata"]["verification_status"] == "verified"
+    assert body["metadata"]["selection_metadata"]["selection_mode"] == (
+        "legacy_verification"
+    )
+    assert body["metadata"]["product_ranking"]["candidates"] == []
+    assert body["metadata"]["original_prediction"] == "CC=O"
+    assert body["metadata"]["selected_candidate"]["smiles"] == "CC=O"
 
     user_id = UUID(registered_user["user_id"])
     with test_engine.connect() as conn:

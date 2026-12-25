@@ -3,6 +3,7 @@ from agents.retriever import retriever_agent as Reteriver_Agent
 from agents.explainer import explainer_agent as explainer
 from agents.predictor import predict_reaction as predictor
 from agents.verifier import verifier_agent as verifier
+from agents.product_ranker_agent import product_ranker_agent as product_ranker
 from agents.pre_review import pre_review_agent
 
 from prompts import (
@@ -91,6 +92,15 @@ AGENT_REGISTRY = {
                 "callable": model
             }
         ]
+    },
+
+    "product_ranker": {
+        "description": "Ranks chemically valid, non-duplicate product candidates "
+        "using deterministic factor scoring (Phase 3).",
+        "callable": product_ranker,
+        "prompt": "",
+        "tools": [],
+        "middleware": []
     },
 
     "verifier": {

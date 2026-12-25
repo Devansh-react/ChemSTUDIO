@@ -144,7 +144,16 @@ class SupervisorAgent:
         
         # If we have a next_agent but the previous agent just completed,
         # advance the workflow index
-        completed_statuses = {"validated", "retrieved", "pre_reviewed", "predicted", "verified", "explained"}
+        completed_statuses = {
+            "validated",
+            "retrieved",
+            "pre_reviewed",
+            "predicted",
+            "ranked",
+            "verified",
+            "unverified",
+            "explained",
+        }
         if state.get("status") in completed_statuses:
             workflow = state.get("workflow_plan", [])
             index = state.get("workflow_index", 0)
@@ -290,7 +299,15 @@ class SupervisorAgent:
 
     def plan(self, intent: str) -> list[str]:
         if intent == "prediction":
-            return ["validator", "retriever", "pre_review", "predictor", "verifier", "explainer"]
+            return [
+                "validator",
+                "retriever",
+                "pre_review",
+                "predictor",
+                "product_ranker",
+                "verifier",
+                "explainer",
+            ]
         elif intent == "validation":
             return ["validator"]
         elif intent == "explanation":
@@ -309,9 +326,21 @@ class SupervisorAgent:
             state["status"] = "retrying"
 
             if target == "predictor":
-                workflow = ["predictor", "verifier", "explainer"]
+                workflow = [
+                    "predictor",
+                    "product_ranker",
+                    "verifier",
+                    "explainer",
+                ]
             elif target == "retriever":
-                workflow = ["retriever", "pre_review", "predictor", "verifier", "explainer"]
+                workflow = [
+                    "retriever",
+                    "pre_review",
+                    "predictor",
+                    "product_ranker",
+                    "verifier",
+                    "explainer",
+                ]
             else:
                 raise ValueError(f"Unknown retry target : {target}")
 
@@ -336,11 +365,44 @@ class SupervisorAgent:
 
         return state
 
+    def _recover_workflow_state(
+        self,
+        state: State,
+        config: Optional[RunnableConfig],
+    ) -> tuple[State, str]:
+        """Recover the latest checkpointed state and the stage that failed."""
+        partial_state: State = cast(State, dict(state))
+        failed_stage: Optional[str] = None
+
+        if config is not None:
+            try:
+                snapshot = self.workflow.get_state(config)
+            except Exception:
+                snapshot = None
+
+            if snapshot is not None:
+                values = getattr(snapshot, "values", None)
+                if isinstance(values, dict) and values:
+                    partial_state = cast(State, dict(values))
+                next_nodes = getattr(snapshot, "next", ()) or ()
+                if next_nodes:
+                    failed_stage = str(next_nodes[0])
+
+        if not failed_stage:
+            failed_stage = str(
+                partial_state.get("next_agent")
+                or partial_state.get("current_agent")
+                or "workflow"
+            )
+
+        return partial_state, failed_stage
+
     def run(self, state: State):
         import asyncio
         from uuid import uuid4
         from langchain_core.runnables import RunnableConfig
-        
+
+        config: Optional[RunnableConfig] = None
         try:
             state["status"] = "initialized"
             state["current_agent"] = "supervisor"
@@ -381,14 +443,41 @@ class SupervisorAgent:
 
             return result
         except Exception as error:
-            state["status"] = "failed"
-            state["warnings"] = state.get("warnings", []) + [f"Workflow failed: {error}"]
-            return state
-            
+            partial_state, failed_stage = self._recover_workflow_state(
+                state, config
+            )
+            last_completed_agent = partial_state.get("current_agent")
+            error_type = type(error).__name__
+            error_message = str(error).strip() or error_type
+
+            partial_state["status"] = "failed"
+            partial_state["current_agent"] = failed_stage
+            partial_state["workflow_error"] = {
+                "stage": failed_stage,
+                "error_type": error_type,
+                "message": error_message,
+                "last_completed_agent": last_completed_agent,
+                "workflow_index": partial_state.get("workflow_index"),
+                "next_agent": partial_state.get("next_agent"),
+            }
+
+            warnings = list(partial_state.get("warnings") or [])
+            warning = (
+                f"Workflow failed at {failed_stage}: "
+                f"{error_type}: {error_message}"
+            )
+            if warning not in warnings:
+                warnings.append(warning)
+            partial_state["warnings"] = warnings
+
             if self.workflow_run_id:
                 try:
-                    asyncio.run(self._update_workflow_run_status("failed"))
+                    asyncio.run(
+                        self._update_workflow_run_status(
+                            "failed", failed_stage
+                        )
+                    )
                 except RuntimeError:
                     pass
-            
-            return state
+
+            return partial_state
