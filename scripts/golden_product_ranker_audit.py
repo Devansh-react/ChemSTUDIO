@@ -1,12 +1,18 @@
-"""Golden-dataset ProductRanker workflow audit (read-only, no source changes).
+"""Golden-dataset ProductRanker workflow audit.
 
 Runs the real agent chain (validator -> retriever -> pre_review -> predictor ->
 product_ranker_agent -> verifier) for every reaction in the 15-reaction golden
 dataset and records the canonical SMILES at each stage so we can determine
-whether ProductRanker's selection actually becomes the final prediction.
+which candidate ProductRanker/Verifier select and what becomes the final
+prediction.
 
-Does NOT modify source code, weights, verifier logic, ReactionT5v2, API
-contracts, or the dataset.
+The verifier now consumes ``state["product_ranking"]``, verifies ranked
+candidates in ranking order, and promotes the highest-ranked passing candidate
+to ``state["prediction"]``. Failures preserve the original prediction with an
+explicit unverified status.
+
+Does NOT modify model weights, ranking formulas, verifier validation rules,
+ReactionT5v2, API contracts, or the dataset.
 
 Run:
     py -3.11 scripts/golden_product_ranker_audit.py
@@ -88,7 +94,9 @@ def build_initial_state(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def run_chain(state: dict[str, Any]) -> dict[str, Any]:
+def run_chain(
+    state: dict[str, Any], expected_canonical: str | None = None
+) -> dict[str, Any]:
     stages: dict[str, Any] = {}
 
     # 1. Validator
@@ -152,30 +160,58 @@ def run_chain(state: dict[str, Any]) -> dict[str, Any]:
     # Record verifier INPUT (what verifier receives as state["prediction"])
     verifier_input_canonical = canon(state.get("prediction") or "")
 
-    # 6. Verifier (resilient to LLM unavailability; does not change prediction)
+    # 6. Verifier (resilient to LLM unavailability; selects ranked candidate)
     out = verifier_agent(state)
     state.update(out)
+    selected_candidate = state.get("selected_candidate") or {}
+    selection_metadata = state.get("selection_metadata") or {}
+    verification_metadata = state.get("verification_metadata") or {}
     stages["after_verifier"] = {
         "verifier_input_prediction_canonical": verifier_input_canonical,
         "validation_results": state.get("validation_results"),
         "validation_scores": state.get("validation_scores"),
         "status": state.get("status"),
+        "verification_status": state.get("verification_status"),
         "prediction_after_verifier": state.get("prediction"),
         "prediction_after_verifier_canonical": canon(state.get("prediction") or ""),
+        "original_prediction": state.get("original_prediction"),
+        "original_prediction_canonical": canon(state.get("original_prediction") or ""),
+        "selected_candidate_model_rank": selected_candidate.get("model_rank"),
+        "selected_candidate_rank_position": selected_candidate.get("rank_position"),
+        "selected_candidate_canonical": selected_candidate.get("canonical_smiles"),
+        "selection_mode": selection_metadata.get("selection_mode"),
+        "fallback_used": selection_metadata.get("fallback_used"),
+        "fallback_reason": selection_metadata.get("fallback_reason"),
+        "candidate_attempts": selection_metadata.get("candidate_attempts"),
+        "verification_mode": verification_metadata.get("mode"),
+        "verification_fallback_used": verification_metadata.get("fallback_used"),
+        "verification_error": verification_metadata.get("verification_error"),
     }
 
     # 7. Explainer (does not change prediction - confirmed by code inspection;
     #    not invoked here to avoid an extra external LLM call)
+    final_canonical = canon(state.get("prediction") or "")
     stages["final"] = {
         "final_api_prediction": state.get("prediction"),
-        "final_api_prediction_canonical": canon(state.get("prediction") or ""),
+        "final_api_prediction_canonical": final_canonical,
         "matches_ranker_top1": bool(
-            canon(state.get("prediction") or "") == ranker_top1 and ranker_top1 is not None
+            final_canonical == ranker_top1 and ranker_top1 is not None
         ),
         "matches_post_validation_selection": bool(
-            canon(state.get("prediction") or "") == postval_sel and postval_sel is not None
+            final_canonical == postval_sel and postval_sel is not None
         ),
-        "matches_model_top1": bool(canon(state.get("prediction") or "") == model_top1 and model_top1 is not None),
+        "matches_model_top1": bool(
+            final_canonical == model_top1 and model_top1 is not None
+        ),
+        "matches_expected_canonical": bool(
+            final_canonical == expected_canonical
+            and expected_canonical is not None
+        ),
+        "verification_status": state.get("verification_status"),
+        "product_validation": (
+            (state.get("validation_results") or {}).get("product_validation")
+        ),
+        "fallback_used": selection_metadata.get("fallback_used"),
     }
 
     return {"stages": stages}
@@ -190,7 +226,7 @@ def main() -> int:
         print(f"[{i:2d}/{len(records)}] {rid} ... ", end="", flush=True)
         try:
             state = build_initial_state(rec)
-            chain = run_chain(state)
+            chain = run_chain(state, rec.get("canonical_product_smiles"))
             results.append({
                 "reaction_id": rid,
                 "expected_canonical": rec.get("canonical_product_smiles"),
@@ -219,6 +255,26 @@ def main() -> int:
         "matches_model_top1": sum(
             1 for r in results if r.get("stages", {}).get("final", {}).get("matches_model_top1")
         ),
+        "matches_expected_canonical": sum(
+            1 for r in results if r.get("stages", {}).get("final", {}).get("matches_expected_canonical")
+        ),
+        "verified": sum(
+            1 for r in results if r.get("stages", {}).get("final", {}).get("verification_status") == "verified"
+        ),
+        "unverified_fallbacks": sum(
+            1 for r in results if r.get("stages", {}).get("final", {}).get("fallback_used")
+        ),
+        "selection_modes": {
+            mode: sum(
+                1 for r in results
+                if r.get("stages", {}).get("after_verifier", {}).get("selection_mode") == mode
+            )
+            for mode in sorted({
+                str(r.get("stages", {}).get("after_verifier", {}).get("selection_mode"))
+                for r in results
+                if r.get("stages")
+            })
+        },
     }
     OUT.write_text(json.dumps({"summary": summary, "results": results}, indent=2, default=str), encoding="utf-8")
     print()

@@ -29,6 +29,11 @@ def create_prediction_state(
         "mechanism": mechanism,
         "prediction_metadata": None,
         "prediction_failure": None,
+        "original_prediction": None,
+        "selected_candidate": None,
+        "selection_metadata": None,
+        "verification_metadata": None,
+        "verification_status": None,
 
         "validation_results": {},
         "validation_scores": {},

@@ -222,6 +222,121 @@ def test_end_to_end_rejected_candidates_retained_and_valid_selected(
     assert persisted_metadata["candidates"][1]["rejected"] is True
 
 
+def _rxn_006_ranker_response() -> dict[str, Any]:
+    return {
+        "task": "forward",
+        "input": (
+            "Cn1c(=O)c2[nH]c(Br)nc2n(C)c1=O."
+            "O=C(CCl)Nc1ccccc1"
+        ),
+        "model": "ReactionT5v2-stub",
+        "predictions": [
+            {
+                "rank": 1,
+                "smiles": "Cn1c(=O)c2c(nc(Br)n2CC(=O)Nc2cccc3ccccc23)n(C)c1=O",
+                "score": -0.0187,
+            },
+            {
+                "rank": 2,
+                "smiles": "Cn1c(=O)c2c(nc(Br)n2CC(=O)Nc2ccccn2)n(C)c1=O",
+                "score": -0.0338,
+            },
+            {
+                "rank": 3,
+                "smiles": "Cn1c(=O)c2c(nc(Br)n2CC(=O)Nc2cccc(Br)c2)n(C)c1=O",
+                "score": -0.0383,
+            },
+            {
+                "rank": 4,
+                "smiles": "Cn1c(=O)c2c(nc(Br)n2CC(=O)Nc2ccccc2)n(C)c1=O",
+                "score": -0.0683,
+            },
+            {
+                "rank": 5,
+                "smiles": "Cn1c(=O)c2c(nc(Br)n2CC(=O)Nc2ccccc2)n(C)c1=O",
+                "score": -0.0900,
+            },
+        ],
+    }
+
+
+def test_end_to_end_ranker_selected_candidate_becomes_api_prediction(
+    api_client,
+    registered_user,
+    test_database_url,
+    monkeypatch,
+):
+    _mock_auxiliary_llms(monkeypatch, test_database_url)
+    monkeypatch.delenv("MODEL_ENDPOINT", raising=False)
+
+    reactants = (
+        "Cn1c(=O)c2[nH]c(Br)nc2n(C)c1=O."
+        "O=C(CCl)Nc1ccccc1"
+    )
+    expected = "Cn1c(=O)c2c(nc(Br)n2CC(=O)Nc2ccccc2)n(C)c1=O"
+    model_selection = (
+        "Cn1c(=O)c2c(nc(Br)n2CC(=O)Nc2cccc3ccccc23)n(C)c1=O"
+    )
+
+    with _t5v2_server(
+        lambda payload: (200, _rxn_006_ranker_response())
+    ) as (model_url, calls):
+        monkeypatch.setenv("REACTION_T5V2_ENDPOINT", model_url)
+        response = api_client.post(
+            "/predict",
+            headers=registered_user["headers"],
+            json={
+                "reactants": reactants,
+                "mechanism": (
+                    "SN2 nucleophilic substitution at the chloromethyl "
+                    "carbon; 8-bromotheophylline N7 attacks the alkyl "
+                    "chloride."
+                ),
+                "conditions": {
+                    "base": "K2CO3",
+                    "temperature": "room temperature",
+                    "time": "74 h",
+                    "solvents": ["DMF"],
+                },
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["success"] is True, body["warnings"]
+    assert body["prediction"] == expected
+    assert body["prediction"] != model_selection
+    assert body["verification"]["status"] == "verified"
+    assert body["verification"]["results"]["product_validation"] is True
+    assert body["verification"]["results"]["retrieved_context_validation"] is True
+    assert body["verification"]["results"]["mechanism_validation"] is True
+
+    metadata = body["metadata"]
+    # Legacy Phase 2 metadata and original selection are preserved.
+    assert metadata["selected_model_rank"] == 1
+    assert metadata["selected_smiles"] == model_selection
+    assert len(metadata["candidates"]) == 5
+    assert metadata["original_prediction"] == model_selection
+    # Ranker selection, ordering, and verifier trace are additive metadata.
+    assert metadata["selected_candidate"]["model_rank"] == 4
+    assert metadata["selected_candidate"]["rank_position"] == 1
+    assert metadata["selected_candidate"]["smiles"] == expected
+    assert metadata["selection_metadata"]["selection_mode"] == "product_ranking"
+    assert metadata["selection_metadata"]["selected_rank_position"] == 1
+    assert metadata["selection_metadata"]["selected_model_rank"] == 4
+    assert metadata["selection_metadata"]["fallback_used"] is False
+    assert metadata["verification_status"] == "verified"
+    assert metadata["verification_metadata"]["mode"] == "product_ranking"
+    assert metadata["product_ranking_version"] == "1.0.0"
+    assert metadata["product_ranking_method"] == "deterministic_factor_scoring_v1"
+    assert [
+        c["model_rank"] for c in metadata["product_ranking"]["candidates"]
+    ] == [4, 1, 2, 3]
+    assert metadata["product_ranking"]["total_eligible"] == 4
+    assert metadata["product_ranking"]["total_excluded"] == 1
+    assert len(calls["predict"]) == 1
+
+
 def test_end_to_end_all_invalid_candidates_fail_with_audit_metadata(
     api_client,
     registered_user,

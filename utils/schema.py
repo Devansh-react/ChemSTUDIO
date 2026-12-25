@@ -142,6 +142,23 @@ class ReactionState(TypedDict):
     product_ranking_version: Optional[str]
     product_ranking_method: Optional[str]
 
+    # Prediction produced by the predictor before ranked verification. Kept
+    # so verifier fallback and audit metadata never lose the model/validated
+    # prediction when ProductRanker selects a different candidate.
+    original_prediction: Optional[str]
+
+    # Candidate selected by the verifier after ranked verification, or None
+    # when verification failed and an unverified fallback was preserved.
+    selected_candidate: Optional[Dict[str, Any]]
+
+    # Explicit trace of which candidate was selected/attempted and whether a
+    # fallback preserved the original prediction without verification.
+    selection_metadata: Optional[Dict[str, Any]]
+
+    # Explicit verification outcome, mode, selected candidate, and attempts.
+    verification_metadata: Optional[Dict[str, Any]]
+    verification_status: Optional[Literal["verified", "unverified"]]
+
 
     # ------------------------------------------------------
     # Verification Output
@@ -210,6 +227,7 @@ class ReactionState(TypedDict):
         "predicted",
         "ranked",
         "verified",
+        "unverified",
         "explained",
         "retrying",
         "human_review",

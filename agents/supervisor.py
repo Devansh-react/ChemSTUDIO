@@ -151,6 +151,7 @@ class SupervisorAgent:
             "predicted",
             "ranked",
             "verified",
+            "unverified",
             "explained",
         }
         if state.get("status") in completed_statuses:
