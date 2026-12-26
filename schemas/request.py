@@ -46,3 +46,41 @@ class PredictionRequest(BaseModel):
     )
     # user_id is deliberately not accepted from clients. The backend derives
     # it from the authenticated API key.
+
+
+class FeedbackCreate(BaseModel):
+    """Request to create a human review / feedback record for a prediction.
+
+    Decisions map onto the existing HumanReview decision constraint:
+      - accept  -> approve
+      - reject  -> reject
+      - correct -> modify (corrected product supplied in edited_fields)
+    """
+
+    run_id: str = Field(
+        ...,
+        description="Workflow run ID (UUID string) the prediction belongs to.",
+    )
+    prediction_id: str | None = Field(
+        default=None,
+        description="Optional prediction ID (UUID string) the feedback is about.",
+    )
+    decision: str = Field(
+        ...,
+        description=(
+            "User decision: 'accept', 'reject', or 'correct'. "
+            "Mapped internally to approve/reject/modify."
+        ),
+    )
+    comment: str | None = Field(
+        default=None,
+        description="Optional reviewer comment.",
+    )
+    edited_fields: Dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "Edited fields. For 'correct' decisions, include the corrected "
+            "product under the 'prediction' key, e.g. "
+            '{"prediction": "CC=O"}.'
+        ),
+    )

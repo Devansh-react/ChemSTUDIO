@@ -34,6 +34,8 @@ DEFAULT_API_KEY_SCOPES = [
     "explain",
     "documents:read",
     "documents:write",
+    "reviews:read",
+    "reviews:write",
 ]
 
 

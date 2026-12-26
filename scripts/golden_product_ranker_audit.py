@@ -1,14 +1,14 @@
-"""Golden-dataset ProductRanker workflow audit.
+"""Golden-dataset final prototype workflow audit.
 
-Runs the real agent chain (validator -> retriever -> pre_review -> predictor ->
-product_ranker_agent -> verifier) for every reaction in the 15-reaction golden
-dataset and records the canonical SMILES at each stage so we can determine
-which candidate ProductRanker/Verifier select and what becomes the final
-prediction.
+Runs the real final agent chain (validator -> retriever -> pre_review ->
+predictor -> product_ranker_agent -> verifier -> mechanism_inference ->
+confidence_assessment) for every reaction in the 15-reaction golden dataset and
+records the canonical SMILES, verification status, mechanism inference,
+non-probabilistic confidence assessment, and latency at each stage.
 
-The verifier now consumes ``state["product_ranking"]``, verifies ranked
-candidates in ranking order, and promotes the highest-ranked passing candidate
-to ``state["prediction"]``. Failures preserve the original prediction with an
+The verifier consumes ``state["product_ranking"]``, verifies ranked candidates
+in ranking order, and promotes the highest-ranked passing candidate to
+``state["prediction"]``. Failures preserve the original prediction with an
 explicit unverified status.
 
 Does NOT modify model weights, ranking formulas, verifier validation rules,
@@ -21,7 +21,9 @@ from __future__ import annotations
 
 import json
 import os
+import statistics
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +34,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from agents.confidence_assessment import confidence_assessment_agent  # noqa: E402
+from agents.mechanism_inference import mechanism_inference_agent  # noqa: E402
 from agents.product_ranker_agent import product_ranker_agent  # noqa: E402
 from agents.predictor import predict_reaction  # noqa: E402
 from agents.verifier import verifier_agent  # noqa: E402
@@ -41,7 +45,7 @@ from agents.validator import validate_agent  # noqa: E402
 from tools.chemistry.RDKit_tool import validate_smiles  # noqa: E402
 
 GOLDEN = ROOT / "tests" / "golden_dataset" / "reactions.json"
-OUT = ROOT / "test-results" / "golden_product_ranker_audit.json"
+OUT = ROOT / "test-results" / "final_golden_audit.json"
 
 
 def canon(smiles: Any) -> str | None:
@@ -88,16 +92,29 @@ def build_initial_state(record: dict[str, Any]) -> dict[str, Any]:
         "workflow_error": None,
         "messages": [],
         "skip_human_review": True,
-        "workflow_plan": ["validator", "retriever", "pre_review", "predictor", "product_ranker", "verifier", "explainer"],
+        "workflow_plan": [
+            "validator",
+            "retriever",
+            "pre_review",
+            "predictor",
+            "product_ranker",
+            "verifier",
+            "mechanism_inference",
+            "confidence_assessment",
+            "explainer",
+        ],
         "workflow_index": 0,
         "next_agent": "validator",
     }
 
 
 def run_chain(
-    state: dict[str, Any], expected_canonical: str | None = None
+    state: dict[str, Any],
+    expected_canonical: str | None = None,
+    expected_raw: str | None = None,
 ) -> dict[str, Any]:
     stages: dict[str, Any] = {}
+    chain_started = time.perf_counter()
 
     # 1. Validator
     out = validate_agent(state)
@@ -118,23 +135,56 @@ def run_chain(
     stages["after_pre_review"] = {"status": state.get("status")}
 
     # 4. Predictor (real ReactionT5v2 inference via live service)
+    predictor_started = time.perf_counter()
     out = predict_reaction(state)
+    predictor_ms = round((time.perf_counter() - predictor_started) * 1000, 1)
     state.update(out)
     pm = state.get("prediction_metadata") or {}
     candidates = pm.get("candidates") or []
-    model_top1 = canon(candidates[0]["smiles"]) if candidates else None
+    ordered_candidates = sorted(
+        [c for c in candidates if isinstance(c, dict)],
+        key=lambda c: (
+            c.get("model_rank")
+            if isinstance(c.get("model_rank"), int)
+            and not isinstance(c.get("model_rank"), bool)
+            else 999
+        ),
+    )
+    ordered_canonicals = [canon(c.get("smiles") or "") for c in ordered_candidates]
+    model_top1 = ordered_canonicals[0] if ordered_canonicals else None
+    model_top1_smiles = (
+        ordered_candidates[0].get("smiles") if ordered_candidates else None
+    )
     postval_sel = pm.get("selected_canonical_smiles")
+    top1_is_expected = bool(
+        expected_canonical and model_top1 == expected_canonical
+    )
+    top3_is_expected = bool(
+        expected_canonical
+        and any(c == expected_canonical for c in ordered_canonicals[:3])
+    )
+    top5_is_expected = bool(
+        expected_canonical
+        and any(c == expected_canonical for c in ordered_canonicals[:5])
+    )
     stages["after_predictor"] = {
         "prediction": state.get("prediction"),
         "prediction_canonical": canon(state.get("prediction") or ""),
         "model_top1_canonical": model_top1,
+        "model_top1_exact_expected": bool(
+            expected_raw and model_top1_smiles == expected_raw
+        ),
+        "model_top1_matches_expected": top1_is_expected,
+        "model_top3_matches_expected": top3_is_expected,
+        "model_top5_matches_expected": top5_is_expected,
         "post_validation_selection_canonical": postval_sel,
         "num_candidates": len(candidates),
         "status": state.get("status"),
-        "candidate_model_ranks": [c.get("model_rank") for c in candidates],
-        "candidate_canonicals": [canon(c.get("smiles") or "") for c in candidates],
-        "candidate_valid_flags": [c.get("chemical_valid") for c in candidates],
-        "candidate_dup_flags": [c.get("is_duplicate") for c in candidates],
+        "candidate_model_ranks": [c.get("model_rank") for c in ordered_candidates],
+        "candidate_canonicals": ordered_canonicals,
+        "candidate_valid_flags": [c.get("chemical_valid") for c in ordered_candidates],
+        "candidate_dup_flags": [c.get("is_duplicate") for c in ordered_candidates],
+        "predictor_ms": predictor_ms,
     }
 
     # 5. ProductRanker agent (real ranking)
@@ -188,9 +238,53 @@ def run_chain(
         "verification_error": verification_metadata.get("verification_error"),
     }
 
-    # 7. Explainer (does not change prediction - confirmed by code inspection;
-    #    not invoked here to avoid an extra external LLM call)
+    # 7. Mechanism inference (inference only, not validation)
+    out = mechanism_inference_agent(state)
+    state.update(out)
+    mi = state.get("mechanism_inference") or {}
+    stages["after_mechanism_inference"] = {
+        "mechanism": mi.get("mechanism"),
+        "confidence_level": mi.get("confidence_level"),
+        "inference_only": mi.get("inference_only"),
+        "not_validation": mi.get("not_validation"),
+        "evidence_count": len(mi.get("evidence") or []),
+        "evidence": mi.get("evidence"),
+        "reasoning": mi.get("reasoning"),
+        "candidate_scores": mi.get("candidate_scores"),
+        "factors": mi.get("factors"),
+        "user_hint": mi.get("user_hint"),
+        "hint_agreement": mi.get("hint_agreement"),
+        "status": state.get("status"),
+    }
+
+    # 8. Confidence assessment (non-probabilistic)
+    out = confidence_assessment_agent(state)
+    state.update(out)
+    ca = state.get("confidence_assessment") or {}
+    stages["after_confidence_assessment"] = {
+        "confidence_level": ca.get("confidence_level"),
+        "raw_index": ca.get("raw_index"),
+        "calibrated_probability": ca.get("calibrated_probability"),
+        "not_a_probability": ca.get("not_a_probability"),
+        "signal_scores": ca.get("signal_scores"),
+        "weights": ca.get("weights"),
+        "score_spread": ca.get("score_spread"),
+        "score_spread_indicator": ca.get("score_spread_indicator"),
+        "uncertainty_indicators": ca.get("uncertainty_indicators"),
+        "ranker_source": ca.get("ranker_source"),
+        "model_source": ca.get("model_source"),
+        "mechanism_inference_level": ca.get("mechanism_inference_level"),
+        "status": state.get("status"),
+    }
+
+    # 9. Explainer (does not change prediction; not invoked here to avoid an
+    #    extra external LLM call during the deterministic audit)
+    total_ms = round((time.perf_counter() - chain_started) * 1000, 1)
     final_canonical = canon(state.get("prediction") or "")
+    stages["timing"] = {
+        "predictor_ms": predictor_ms,
+        "workflow_chain_ms": total_ms,
+    }
     stages["final"] = {
         "final_api_prediction": state.get("prediction"),
         "final_api_prediction_canonical": final_canonical,
@@ -212,9 +306,28 @@ def run_chain(
             (state.get("validation_results") or {}).get("product_validation")
         ),
         "fallback_used": selection_metadata.get("fallback_used"),
+        "mechanism_inferred": mi.get("mechanism"),
+        "mechanism_inference_confidence": mi.get("confidence_level"),
+        "mechanism_inference_only": mi.get("inference_only"),
+        "mechanism_not_validation": mi.get("not_validation"),
+        "confidence_level": ca.get("confidence_level"),
+        "confidence_raw_index": ca.get("raw_index"),
+        "confidence_calibrated_probability": ca.get("calibrated_probability"),
+        "confidence_not_a_probability": ca.get("not_a_probability"),
     }
 
     return {"stages": stages}
+
+
+def _mean_median_min_max(values: list[float]) -> dict[str, float | None]:
+    if not values:
+        return {"mean": None, "median": None, "min": None, "max": None}
+    return {
+        "mean": round(statistics.mean(values), 1),
+        "median": round(statistics.median(values), 1),
+        "min": round(min(values), 1),
+        "max": round(max(values), 1),
+    }
 
 
 def main() -> int:
@@ -226,10 +339,15 @@ def main() -> int:
         print(f"[{i:2d}/{len(records)}] {rid} ... ", end="", flush=True)
         try:
             state = build_initial_state(rec)
-            chain = run_chain(state, rec.get("canonical_product_smiles"))
+            chain = run_chain(
+                state,
+                rec.get("canonical_product_smiles"),
+                rec.get("product_smiles"),
+            )
             results.append({
                 "reaction_id": rid,
                 "expected_canonical": rec.get("canonical_product_smiles"),
+                "expected_product_raw": rec.get("product_smiles"),
                 **chain,
             })
             f = chain["stages"]["final"]
@@ -240,43 +358,174 @@ def main() -> int:
                 f"| postval_sel={ap['post_validation_selection_canonical']} "
                 f"| ranker_top1={pr['ranker_top1_canonical']} "
                 f"| final={f['final_api_prediction_canonical']} "
-                f"| matches_ranker={f['matches_ranker_top1']} | matches_postval={f['matches_post_validation_selection']}"
+                f"| verified={f['verification_status']} "
+                f"| mech={f['mechanism_inferred']} "
+                f"| conf={f['confidence_level']} "
+                f"| matches_ranker={f['matches_ranker_top1']} "
+                f"| matches_postval={f['matches_post_validation_selection']} "
+                f"| predictors_ms={ap['predictor_ms']}"
             )
         except Exception as exc:  # record, do not abort the whole audit
             print(f"ERROR: {type(exc).__name__}: {exc}")
-            results.append({"reaction_id": rec.get("reaction_id"), "error": f"{type(exc).__name__}: {exc}"})
+            results.append({
+                "reaction_id": rec.get("reaction_id"),
+                "error": f"{type(exc).__name__}: {exc}",
+            })
+
+    completed = [r for r in results if isinstance(r.get("stages"), dict)]
+
+    def _final(r: dict) -> dict:
+        return (r.get("stages") or {}).get("final", {}) or {}
+
+    def _predictor(r: dict) -> dict:
+        return (r.get("stages") or {}).get("after_predictor", {}) or {}
+
+    def _verifier(r: dict) -> dict:
+        return (r.get("stages") or {}).get("after_verifier", {}) or {}
+
+    def _rate(numerator: int, denominator: int) -> float:
+        return round(numerator / denominator, 4) if denominator else 0.0
+
+    total_candidates = sum(
+        int(_predictor(r).get("num_candidates") or 0) for r in completed
+    )
+    valid_candidates = sum(
+        sum(1 for flag in (_predictor(r).get("candidate_valid_flags") or []) if flag is True)
+        for r in completed
+    )
+    invalid_candidates = sum(
+        sum(1 for flag in (_predictor(r).get("candidate_valid_flags") or []) if flag is not True)
+        for r in completed
+    )
+    duplicate_candidates = sum(
+        sum(1 for flag in (_predictor(r).get("candidate_dup_flags") or []) if flag is True)
+        for r in completed
+    )
+
+    model_top1_correct = sum(
+        1 for r in completed if _predictor(r).get("model_top1_matches_expected")
+    )
+    model_top3_correct = sum(
+        1 for r in completed if _predictor(r).get("model_top3_matches_expected")
+    )
+    model_top5_correct = sum(
+        1 for r in completed if _predictor(r).get("model_top5_matches_expected")
+    )
+    model_top1_exact = sum(
+        1 for r in completed if _predictor(r).get("model_top1_exact_expected")
+    )
+    final_correct = sum(
+        1 for r in completed if _final(r).get("matches_expected_canonical")
+    )
+
+    predictor_times = [
+        float((r.get("stages") or {}).get("timing", {}).get("predictor_ms"))
+        for r in completed
+        if (r.get("stages") or {}).get("timing", {}).get("predictor_ms") is not None
+    ]
+    chain_times = [
+        float((r.get("stages") or {}).get("timing", {}).get("workflow_chain_ms"))
+        for r in completed
+        if (r.get("stages") or {}).get("timing", {}).get("workflow_chain_ms") is not None
+    ]
+
+    mechanism_counts: dict[str, int] = {}
+    confidence_counts: dict[str, int] = {}
+    verification_counts: dict[str, int] = {}
+    for r in completed:
+        final = _final(r)
+        for key, bucket in (
+            ("mechanism_inferred", mechanism_counts),
+            ("confidence_level", confidence_counts),
+            ("verification_status", verification_counts),
+        ):
+            value = str(final.get(key))
+            bucket[value] = bucket.get(value, 0) + 1
+
+    calibrated_probability_leaks = sum(
+        1
+        for r in completed
+        if _final(r).get("confidence_calibrated_probability") is not None
+    )
+    not_probability_flags = sum(
+        1
+        for r in completed
+        if _final(r).get("confidence_not_a_probability") is True
+    )
+    ranker_agreement_with_phase2 = sum(
+        1
+        for r in completed
+        if _final(r).get("matches_post_validation_selection")
+    )
 
     summary = {
         "total": len(results),
-        "matches_ranker_top1": sum(1 for r in results if r.get("stages", {}).get("final", {}).get("matches_ranker_top1")),
-        "matches_post_validation_selection": sum(
-            1 for r in results if r.get("stages", {}).get("final", {}).get("matches_post_validation_selection")
+        "completed": len(completed),
+        "errors": len(results) - len(completed),
+        "matches_ranker_top1": sum(
+            1 for r in completed if _final(r).get("matches_ranker_top1")
         ),
+        "matches_post_validation_selection": ranker_agreement_with_phase2,
         "matches_model_top1": sum(
-            1 for r in results if r.get("stages", {}).get("final", {}).get("matches_model_top1")
+            1 for r in completed if _final(r).get("matches_model_top1")
         ),
-        "matches_expected_canonical": sum(
-            1 for r in results if r.get("stages", {}).get("final", {}).get("matches_expected_canonical")
-        ),
+        "matches_expected_canonical": final_correct,
         "verified": sum(
-            1 for r in results if r.get("stages", {}).get("final", {}).get("verification_status") == "verified"
+            1 for r in completed if _final(r).get("verification_status") == "verified"
         ),
         "unverified_fallbacks": sum(
-            1 for r in results if r.get("stages", {}).get("final", {}).get("fallback_used")
+            1 for r in completed if _final(r).get("fallback_used")
         ),
         "selection_modes": {
             mode: sum(
-                1 for r in results
-                if r.get("stages", {}).get("after_verifier", {}).get("selection_mode") == mode
+                1 for r in completed
+                if _verifier(r).get("selection_mode") == mode
             )
             for mode in sorted({
-                str(r.get("stages", {}).get("after_verifier", {}).get("selection_mode"))
-                for r in results
-                if r.get("stages")
+                str(_verifier(r).get("selection_mode"))
+                for r in completed
             })
         },
+        "model_metrics": {
+            "top1_exact_accuracy": _rate(model_top1_exact, len(completed)),
+            "top1_canonical_accuracy": _rate(model_top1_correct, len(completed)),
+            "top3_canonical_accuracy": _rate(model_top3_correct, len(completed)),
+            "top5_canonical_accuracy": _rate(model_top5_correct, len(completed)),
+        },
+        "final_canonical_accuracy": _rate(final_correct, len(completed)),
+        "ranker_selection_matches_final_count": sum(
+            1 for r in completed if _final(r).get("matches_ranker_top1")
+        ),
+        "candidate_totals": {
+            "total_candidates": total_candidates,
+            "valid_candidates": valid_candidates,
+            "invalid_candidates": invalid_candidates,
+            "duplicate_candidates": duplicate_candidates,
+            "chemical_validity_rate": _rate(valid_candidates, total_candidates),
+            "invalid_candidate_rate": _rate(invalid_candidates, total_candidates),
+            "duplicate_candidate_rate": _rate(duplicate_candidates, total_candidates),
+        },
+        "latency_ms": {
+            "predictor": _mean_median_min_max(predictor_times),
+            "workflow_chain": _mean_median_min_max(chain_times),
+        },
+        "verification_status_counts": verification_counts,
+        "mechanism_counts": mechanism_counts,
+        "confidence_level_counts": confidence_counts,
+        "confidence_calibrated_probability_leaks": calibrated_probability_leaks,
+        "confidence_not_a_probability_true_count": not_probability_flags,
     }
-    OUT.write_text(json.dumps({"summary": summary, "results": results}, indent=2, default=str), encoding="utf-8")
+    OUT.write_text(
+        json.dumps(
+            {
+                "summary": summary,
+                "results": results,
+            },
+            indent=2,
+            default=str,
+        ),
+        encoding="utf-8",
+    )
     print()
     print("=== SUMMARY ===")
     print(json.dumps(summary, indent=2))

@@ -617,6 +617,7 @@ class DatabaseService:
         action: str,
         resource_type: str | None = None,
         resource_id: UUID | None = None,
+        workflow_run_id: UUID | None = None,
         details: dict | None = None,
         ip_address: str | None = None,
         user_agent: str | None = None,
@@ -628,6 +629,7 @@ class DatabaseService:
                     action=action,
                     resource_type=resource_type,
                     resource_id=resource_id,
+                    workflow_run_id=workflow_run_id,
                     details=details or {},
                     ip_address=ip_address,
                     user_agent=user_agent,
@@ -809,7 +811,7 @@ class DatabaseService:
                                 confidence: float = None, mechanism: str = None,
                                 metadata: dict = None, validation_results: dict = None,
                                 validation_score: float = None, model_name: str = None,
-                                model_version: str = None) -> Prediction:
+                                model_version: str = None, warnings: list = None) -> Prediction:
         async with self.db.session() as session:
             pred = Prediction(
                 workflow_run_id=run_id,
@@ -820,6 +822,7 @@ class DatabaseService:
                 prediction_metadata=metadata or {},
                 validation_results=validation_results or {},
                 validation_score=validation_score,
+                warnings=warnings or [],
                 model_name=model_name,
                 model_version=model_version
             )
@@ -827,6 +830,63 @@ class DatabaseService:
             await session.commit()
             await session.refresh(pred)
             return pred
+
+    async def get_prediction(self, prediction_id: UUID) -> Optional[Prediction]:
+        """Get a single prediction by ID."""
+        async with self.db.session() as session:
+            result = await session.execute(
+                select(Prediction).where(Prediction.id == prediction_id)
+            )
+            return result.scalar_one_or_none()
+
+    async def get_predictions_for_run(
+        self, run_id: UUID
+    ) -> List[Prediction]:
+        """Get all predictions for a workflow run, ordered by attempt number."""
+        async with self.db.session() as session:
+            result = await session.execute(
+                select(Prediction)
+                .where(Prediction.workflow_run_id == run_id)
+                .order_by(Prediction.attempt_no.asc(), Prediction.created_at.asc())
+            )
+            return list(result.scalars().all())
+
+    async def get_latest_prediction_for_run(
+        self, run_id: UUID
+    ) -> Optional[Prediction]:
+        """Get the latest (highest attempt) prediction for a workflow run."""
+        async with self.db.session() as session:
+            result = await session.execute(
+                select(Prediction)
+                .where(Prediction.workflow_run_id == run_id)
+                .order_by(Prediction.attempt_no.desc(), Prediction.created_at.desc())
+                .limit(1)
+            )
+            return result.scalar_one_or_none()
+
+    async def get_human_reviews_for_run(
+        self, run_id: UUID
+    ) -> List[HumanReview]:
+        """Get all human reviews for a workflow run, ordered by creation time."""
+        async with self.db.session() as session:
+            result = await session.execute(
+                select(HumanReview)
+                .where(HumanReview.workflow_run_id == run_id)
+                .order_by(HumanReview.created_at.asc())
+            )
+            return list(result.scalars().all())
+
+    async def get_human_reviews_for_prediction(
+        self, prediction_id: UUID
+    ) -> List[HumanReview]:
+        """Get all human reviews for a specific prediction."""
+        async with self.db.session() as session:
+            result = await session.execute(
+                select(HumanReview)
+                .where(HumanReview.prediction_id == prediction_id)
+                .order_by(HumanReview.created_at.asc())
+            )
+            return list(result.scalars().all())
 
     # ============ HUMAN REVIEWS ============
     async def create_human_review(self, run_id: UUID, reviewer_id: UUID, mode: str,

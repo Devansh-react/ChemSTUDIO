@@ -113,10 +113,18 @@ class SupervisorAgent:
                 except RuntimeError:
                     pass
 
-            # Store prediction if this was the predictor
+            # Store prediction if this was the predictor (Phase 2 selection, attempt 1).
             if agent_name == "predictor" and state.get("prediction"):
                 try:
                     asyncio.run(self._store_prediction(state))
+                except RuntimeError:
+                    pass
+
+            # Store the final prediction after verifier + confidence assessment
+            # (attempt 2+), preserving the Phase 2 row as a historical record.
+            if agent_name == "confidence_assessment" and state.get("prediction"):
+                try:
+                    asyncio.run(self._store_final_prediction(state))
                 except RuntimeError:
                     pass
 
@@ -152,6 +160,8 @@ class SupervisorAgent:
             "ranked",
             "verified",
             "unverified",
+            "mechanism_inferred",
+            "confidence_assessed",
             "explained",
         }
         if state.get("status") in completed_statuses:
@@ -284,6 +294,82 @@ class SupervisorAgent:
             model_version=state.get("prediction_metadata", {}).get("version"),
         )
 
+    async def _store_final_prediction(self, state: State):
+        """Store the final post-verifier prediction outcome.
+
+        This is called after the verifier (and confidence/mechanism inference)
+        have run, so the stored row contains the final ranked/verified
+        prediction, verification status, ranking/selection metadata, confidence
+        assessment, and mechanism inference. A new attempt row is created
+        (incremented ``prediction_attempt``) so the earlier Phase 2 predictor
+        row is preserved as a historical record.
+
+        Uses only existing ``predictions`` columns (no new schema):
+          - ``prediction``: final product SMILES
+          - ``confidence``: ``None`` — no calibrated probability is produced
+            (the numeric column is constrained to 0..1); the ordinal confidence
+            level is stored in ``prediction_metadata["confidence_assessment"]``
+          - ``prediction_mechanism``: mechanism from inference
+          - ``prediction_metadata``: full final metadata (ranking, selection,
+            verification, confidence, mechanism inference, original prediction)
+          - ``validation_results``: verifier validation results
+          - ``validation_score``: verifier overall score
+          - ``warnings``: workflow warnings
+          - ``model_name`` / ``model_version``: from prediction metadata
+        """
+        db = self._get_db()
+        if not db or not self.workflow_run_id:
+            return
+
+        prediction_text = state.get("prediction")
+        if not prediction_text:
+            return
+
+        self.prediction_attempt += 1
+        attempt_no = self.prediction_attempt
+
+        prediction_metadata = state.get("prediction_metadata") or {}
+        final_metadata = {
+            **prediction_metadata,
+            "original_prediction": state.get("original_prediction"),
+            "selected_candidate": state.get("selected_candidate"),
+            "selection_metadata": state.get("selection_metadata"),
+            "verification_metadata": state.get("verification_metadata"),
+            "verification_status": state.get("verification_status"),
+            "product_ranking": state.get("product_ranking"),
+            "product_ranking_version": state.get("product_ranking_version"),
+            "product_ranking_method": state.get("product_ranking_method"),
+            "mechanism_inference": state.get("mechanism_inference"),
+            "confidence_assessment": state.get("confidence_assessment"),
+            "finalized": True,
+        }
+
+        validation_results = state.get("validation_results", {}) or {}
+        validation_scores = state.get("validation_scores", {}) or {}
+
+        # ``confidence`` column is constrained to BETWEEN 0 AND 1 and holds a
+        # calibrated probability. We deliberately produce no calibrated
+        # probability, so store None and keep the confidence level in metadata.
+        await db.create_prediction(
+            run_id=self.workflow_run_id,
+            attempt_no=attempt_no,
+            prediction=prediction_text,
+            confidence=None,
+            mechanism=state.get("mechanism_inference", {}).get("mechanism")
+            if isinstance(state.get("mechanism_inference"), dict)
+            else None,
+            metadata=final_metadata,
+            validation_results=validation_results,
+            validation_score=(
+                validation_scores.get("overall")
+                if isinstance(validation_scores, dict)
+                else None
+            ),
+            model_name=prediction_metadata.get("model"),
+            model_version=prediction_metadata.get("version"),
+            warnings=state.get("warnings", []),
+        )
+
     def classify_intent(self, query: str, state: State):
         """Classify the user's query into an intent."""
         query_lower = query.lower()
@@ -306,6 +392,8 @@ class SupervisorAgent:
                 "predictor",
                 "product_ranker",
                 "verifier",
+                "mechanism_inference",
+                "confidence_assessment",
                 "explainer",
             ]
         elif intent == "validation":
@@ -330,6 +418,8 @@ class SupervisorAgent:
                     "predictor",
                     "product_ranker",
                     "verifier",
+                    "mechanism_inference",
+                    "confidence_assessment",
                     "explainer",
                 ]
             elif target == "retriever":
@@ -339,6 +429,8 @@ class SupervisorAgent:
                     "predictor",
                     "product_ranker",
                     "verifier",
+                    "mechanism_inference",
+                    "confidence_assessment",
                     "explainer",
                 ]
             else:
