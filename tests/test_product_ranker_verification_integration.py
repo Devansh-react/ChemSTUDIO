@@ -41,6 +41,8 @@ FULL_PLAN = [
     "predictor",
     "product_ranker",
     "verifier",
+    "mechanism_inference",
+    "confidence_assessment",
     "explainer",
 ]
 
@@ -822,6 +824,38 @@ def _workflow_registry(
                 },
             ],
         },
+        "mechanism_inference": {
+            "callable": simple_node(
+                "mechanism_inference",
+                "mechanism_inferred",
+                mechanism_inference={
+                    "mechanism": "SN2",
+                    "confidence_level": "high",
+                    "evidence": [],
+                    "reasoning": "test inference",
+                    "candidate_scores": {},
+                    "factors": {},
+                    "version": "1.0.0",
+                },
+            ),
+            "middleware": [],
+        },
+        "confidence_assessment": {
+            "callable": simple_node(
+                "confidence_assessment",
+                "confidence_assessed",
+                confidence_assessment={
+                    "confidence_level": "high",
+                    "raw_index": 85.0,
+                    "signal_scores": {},
+                    "weights": {},
+                    "uncertainty_indicators": [],
+                    "version": "1.0.0",
+                },
+                confidence_level="high",
+            ),
+            "middleware": [],
+        },
         "explainer": {
             "callable": simple_node(
                 "explainer",
@@ -913,6 +947,8 @@ def test_supervisor_workflow_unverified_fallback_after_retry_exhaustion(
         "predictor",
         "product_ranker",
         "verifier",
+        "mechanism_inference",
+        "confidence_assessment",
         "explainer",
     ]
     assert result["prediction"] == RXN_006_SMILES[0]

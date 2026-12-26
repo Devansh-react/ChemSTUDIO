@@ -9,17 +9,23 @@ from Config.settings import get_settings
 
 from agents.supervisor import SupervisorAgent
 from graph.state import create_prediction_state
-from schemas.request import PredictionRequest
-from schemas.response import PredictionResponse
+from schemas.request import FeedbackCreate, PredictionRequest
+from schemas.response import (
+    FeedbackResponse,
+    PredictionResponse,
+    PredictionSummary,
+)
 from services.pdf_inestion_services import pdf_upload
 
-from database.models import ApiKey, User
+from database.models import ApiKey, HumanReview, Prediction, User
 from database.service import DatabaseService
 from database.database import Database
 from api.auth import (
     get_api_key_record,
     get_current_user,
     require_predict_scope,
+    require_reviews_read_scope,
+    require_reviews_write_scope,
 )
 from middleware.rate_limit import (
     client_identity,
@@ -285,6 +291,9 @@ async def predict(
     finally:
         await db.close()
 
+    result = dict(result)
+    if supervisor.workflow_run_id is not None:
+        result["workflow_run_id"] = str(supervisor.workflow_run_id)
     return _build_prediction_response(result)
 
 
@@ -297,6 +306,7 @@ def _build_prediction_response(result: dict) -> PredictionResponse:
     """
     metadata = {
         **(result.get("prediction_metadata") or {}),
+        "workflow_run_id": result.get("workflow_run_id"),
         "document_ids": result.get("document_ids", []),
         "ingestion_results": result.get("ingestion_results", []),
         "retrieved_context": result.get("retrieved_context", []),
@@ -308,6 +318,8 @@ def _build_prediction_response(result: dict) -> PredictionResponse:
         "selection_metadata": result.get("selection_metadata"),
         "verification_metadata": result.get("verification_metadata"),
         "verification_status": result.get("verification_status"),
+        "mechanism_inference": result.get("mechanism_inference"),
+        "confidence_assessment": result.get("confidence_assessment"),
     }
     validation_results = result.get("validation_results") or {}
     product_valid = validation_results.get("product_validation", True)
@@ -326,3 +338,359 @@ def _build_prediction_response(result: dict) -> PredictionResponse:
         metadata=metadata,
         warnings=result.get("warnings", []),
     )
+
+
+# ---------------------------------------------------------------------------
+# Feedback / Human Review endpoints
+# ---------------------------------------------------------------------------
+
+@router.post(
+    "/feedback",
+    response_model=FeedbackResponse,
+    tags=["Feedback"],
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_reviews_write_scope)],
+)
+async def create_feedback(
+    request: FeedbackCreate,
+    http_request: Request,
+    user: User = Depends(get_current_user),
+    api_key_record: ApiKey = Depends(get_api_key_record),
+):
+    """Submit user feedback (accept / reject / correct) for a prediction.
+
+    Maps client decisions onto the existing HumanReview decision constraint:
+      - accept  -> approve
+      - reject  -> reject
+      - correct -> modify (corrected product in edited_fields)
+
+    No automatic retraining is triggered. Feedback is stored as an audit
+    record only.
+    """
+    try:
+        run_id = UUID(request.run_id)
+    except (TypeError, ValueError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid run ID.",
+        ) from error
+
+    db = Database()
+    db.initialize()
+    db_service = DatabaseService(db)
+    try:
+        # Verify the workflow run exists and belongs to the user.
+        run = await db_service.get_workflow_run(run_id)
+        if run is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Workflow run not found.",
+            )
+        if run.user_id != user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Workflow run does not belong to the authenticated user.",
+            )
+
+        # Map client decision to DB decision constraint.
+        decision_map = {
+            "accept": "approve",
+            "reject": "reject",
+            "correct": "modify",
+        }
+        db_decision = decision_map.get(request.decision)
+        if db_decision is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Invalid decision. Must be one of: accept, reject, correct."
+                ),
+            )
+
+        # Resolve prediction_id if provided and verify ownership.
+        prediction_id = None
+        prediction = None
+        if request.prediction_id:
+            try:
+                prediction_id = UUID(request.prediction_id)
+            except (TypeError, ValueError) as error:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid prediction ID.",
+                ) from error
+            prediction = await db_service.get_prediction(prediction_id)
+            if prediction is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Prediction not found.",
+                )
+            if prediction.workflow_run_id != run_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Prediction does not belong to this workflow run.",
+                )
+
+        # Build payload snapshot from the referenced prediction (or the latest
+        # stored prediction when no prediction_id was supplied) for audit.
+        payload_snapshot: dict = {}
+        snapshot_prediction = prediction
+        if snapshot_prediction is None:
+            snapshot_prediction = await db_service.get_latest_prediction_for_run(
+                run_id
+            )
+        if snapshot_prediction is not None:
+            snapshot_metadata = snapshot_prediction.prediction_metadata or {}
+            payload_snapshot = {
+                "prediction_id": str(snapshot_prediction.id),
+                "prediction": snapshot_prediction.prediction,
+                "confidence": snapshot_prediction.confidence,
+                "verification_status": snapshot_metadata.get(
+                    "verification_status"
+                ),
+                "mechanism_inference": snapshot_metadata.get(
+                    "mechanism_inference"
+                ),
+                "confidence_assessment": snapshot_metadata.get(
+                    "confidence_assessment"
+                ),
+            }
+
+        # Build edited_fields, ensuring corrected product is captured.
+        edited_fields = dict(request.edited_fields or {})
+        if request.decision == "correct" and "prediction" not in edited_fields:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "'correct' decision requires a corrected product in "
+                    "edited_fields (e.g. {\"prediction\": \"CC=O\"})."
+                ),
+            )
+
+        review = await db_service.create_human_review(
+            run_id=run_id,
+            reviewer_id=user.id,
+            mode="post_prediction",
+            decision=db_decision,
+            prediction_id=prediction_id,
+            comment=request.comment,
+            edited_fields=edited_fields,
+            payload_snapshot=payload_snapshot,
+        )
+
+        await db_service.add_audit_log(
+            user_id=user.id,
+            action="feedback_submitted",
+            resource_type="human_review",
+            resource_id=review.id,
+            workflow_run_id=run_id,
+            details={
+                "workflow_run_id": str(run_id),
+                "prediction_id": str(prediction_id) if prediction_id else None,
+                "decision": db_decision,
+                "original_decision": request.decision,
+            },
+            ip_address=client_ip(http_request),
+            user_agent=http_request.headers.get("user-agent"),
+        )
+
+        return FeedbackResponse(
+            id=str(review.id),
+            workflow_run_id=str(review.workflow_run_id),
+            prediction_id=str(review.prediction_id) if review.prediction_id else None,
+            reviewer_id=str(review.reviewer_id) if review.reviewer_id else None,
+            mode=review.mode,
+            decision=review.decision,
+            comment=review.comment,
+            edited_fields=review.edited_fields or {},
+            payload_snapshot=review.payload_snapshot or {},
+            created_at=review.created_at.isoformat(),
+            resolved_at=(
+                review.resolved_at.isoformat()
+                if review.resolved_at is not None
+                else None
+            ),
+        )
+    finally:
+        await db.close()
+
+
+@router.get(
+    "/feedback/{run_id}",
+    response_model=list[FeedbackResponse],
+    tags=["Feedback"],
+    dependencies=[Depends(require_reviews_read_scope)],
+)
+async def list_feedback_for_run(
+    run_id: str,
+    user: User = Depends(get_current_user),
+):
+    """List all human reviews / feedback for a workflow run."""
+    try:
+        run_uuid = UUID(run_id)
+    except (TypeError, ValueError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid run ID.",
+        ) from error
+
+    db = Database()
+    db.initialize()
+    db_service = DatabaseService(db)
+    try:
+        run = await db_service.get_workflow_run(run_uuid)
+        if run is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Workflow run not found.",
+            )
+        if run.user_id != user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Workflow run does not belong to the authenticated user.",
+            )
+
+        reviews = await db_service.get_human_reviews_for_run(run_uuid)
+        return [
+            FeedbackResponse(
+                id=str(r.id),
+                workflow_run_id=str(r.workflow_run_id),
+                prediction_id=str(r.prediction_id) if r.prediction_id else None,
+                reviewer_id=str(r.reviewer_id) if r.reviewer_id else None,
+                mode=r.mode,
+                decision=r.decision,
+                comment=r.comment,
+                edited_fields=r.edited_fields or {},
+                payload_snapshot=r.payload_snapshot or {},
+                created_at=r.created_at.isoformat(),
+                resolved_at=(
+                    r.resolved_at.isoformat() if r.resolved_at is not None else None
+                ),
+            )
+            for r in reviews
+        ]
+    finally:
+        await db.close()
+
+
+@router.get(
+    "/predictions/{run_id}",
+    response_model=list[PredictionSummary],
+    tags=["Predictions"],
+    dependencies=[Depends(require_reviews_read_scope)],
+)
+async def list_predictions_for_run(
+    run_id: str,
+    user: User = Depends(get_current_user),
+):
+    """List all stored predictions (attempts) for a workflow run."""
+    try:
+        run_uuid = UUID(run_id)
+    except (TypeError, ValueError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid run ID.",
+        ) from error
+
+    db = Database()
+    db.initialize()
+    db_service = DatabaseService(db)
+    try:
+        run = await db_service.get_workflow_run(run_uuid)
+        if run is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Workflow run not found.",
+            )
+        if run.user_id != user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Workflow run does not belong to the authenticated user.",
+            )
+
+        predictions = await db_service.get_predictions_for_run(run_uuid)
+        return [
+            PredictionSummary(
+                id=str(p.id),
+                workflow_run_id=str(p.workflow_run_id),
+                attempt_no=p.attempt_no,
+                prediction=p.prediction,
+                confidence=p.confidence,
+                prediction_mechanism=p.prediction_mechanism,
+                verification_status=(
+                    (p.prediction_metadata or {}).get("verification_status")
+                ),
+                model_name=p.model_name,
+                model_version=p.model_version,
+                created_at=p.created_at.isoformat(),
+            )
+            for p in predictions
+        ]
+    finally:
+        await db.close()
+
+
+@router.get(
+    "/predictions/{run_id}/{prediction_id}",
+    response_model=PredictionSummary,
+    tags=["Predictions"],
+    dependencies=[Depends(require_reviews_read_scope)],
+)
+async def get_prediction(
+    run_id: str,
+    prediction_id: str,
+    user: User = Depends(get_current_user),
+):
+    """Get a single stored prediction by ID."""
+    try:
+        run_uuid = UUID(run_id)
+        pred_uuid = UUID(prediction_id)
+    except (TypeError, ValueError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid ID format.",
+        ) from error
+
+    db = Database()
+    db.initialize()
+    db_service = DatabaseService(db)
+    try:
+        run = await db_service.get_workflow_run(run_uuid)
+        if run is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Workflow run not found.",
+            )
+        if run.user_id != user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Workflow run does not belong to the authenticated user.",
+            )
+
+        prediction = await db_service.get_prediction(pred_uuid)
+        if prediction is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Prediction not found.",
+            )
+        if prediction.workflow_run_id != run_uuid:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Prediction does not belong to this workflow run.",
+            )
+
+        return PredictionSummary(
+            id=str(prediction.id),
+            workflow_run_id=str(prediction.workflow_run_id),
+            attempt_no=prediction.attempt_no,
+            prediction=prediction.prediction,
+            confidence=prediction.confidence,
+            prediction_mechanism=prediction.prediction_mechanism,
+            verification_status=(
+                (prediction.prediction_metadata or {}).get("verification_status")
+            ),
+            model_name=prediction.model_name,
+            model_version=prediction.model_version,
+            created_at=prediction.created_at.isoformat(),
+        )
+    finally:
+        await db.close()

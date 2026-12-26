@@ -621,14 +621,17 @@ def test_low_confidence_retries_are_bounded_and_reviewed_once(
 
     run = _latest_run(test_engine, user["user_id"], "CCO")
     with test_engine.connect() as conn:
-        attempts = conn.execute(
+        rows = conn.execute(
             text(
-                "SELECT attempt_no FROM predictions "
+                "SELECT attempt_no, prediction_metadata FROM predictions "
                 "WHERE workflow_run_id = :run_id ORDER BY attempt_no"
             ),
             {"run_id": run.id},
-        ).scalars().all()
-    assert attempts == [1, 2, 3, 4]
+        ).all()
+    # Four predictor attempts (initial + 3 bounded retries) are preserved as
+    # historical rows; the final row is the post-verifier outcome.
+    assert [row.attempt_no for row in rows] == [1, 2, 3, 4, 5]
+    assert rows[-1].prediction_metadata["finalized"] is True
 
 
 def test_invalid_remote_product_no_longer_triggers_llm_fallback(
@@ -1145,19 +1148,28 @@ def test_successful_run_persists_steps_and_prediction(
             ),
             {"run_id": run.id},
         ).scalar_one()
-        prediction = conn.execute(
+        prediction_rows = conn.execute(
             text(
-                "SELECT attempt_no, prediction, confidence FROM predictions "
+                "SELECT attempt_no, prediction, confidence, prediction_metadata "
+                "FROM predictions "
                 "WHERE workflow_run_id = :run_id "
-                "ORDER BY attempt_no DESC LIMIT 1"
+                "ORDER BY attempt_no ASC"
             ),
             {"run_id": run.id},
-        ).one()
+        ).all()
 
     assert step_count >= 6
-    assert prediction.attempt_no == 1
-    assert prediction.prediction == "CC=O"
-    assert float(prediction.confidence) == pytest.approx(0.92)
+    # Attempt 1 preserves the historical predictor row and its numeric model
+    # score; the final attempt is the persisted post-verifier outcome.
+    assert [row.attempt_no for row in prediction_rows] == [1, 2]
+    assert prediction_rows[0].prediction == "CC=O"
+    assert float(prediction_rows[0].confidence) == pytest.approx(0.92)
+    final_row = prediction_rows[-1]
+    assert final_row.prediction == "CC=O"
+    # No calibrated probability is persisted; confidence level lives in metadata.
+    assert final_row.confidence is None
+    assert final_row.prediction_metadata["finalized"] is True
+    assert final_row.prediction_metadata["confidence_assessment"]["confidence_level"]
 
 
 def test_invalid_input_run_is_persisted_as_failed(

@@ -34,6 +34,9 @@ def create_prediction_state(
         "selection_metadata": None,
         "verification_metadata": None,
         "verification_status": None,
+        "mechanism_inference": None,
+        "confidence_assessment": None,
+        "confidence_level": None,
 
         "validation_results": {},
         "validation_scores": {},

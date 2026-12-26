@@ -26,6 +26,8 @@ FULL_PLAN = [
     "predictor",
     "product_ranker",
     "verifier",
+    "mechanism_inference",
+    "confidence_assessment",
     "explainer",
 ]
 
@@ -161,6 +163,38 @@ def _registry(
                 },
             ],
         },
+        "mechanism_inference": {
+            "callable": node(
+                "mechanism_inference",
+                "mechanism_inferred",
+                mechanism_inference={
+                    "mechanism": "SN2",
+                    "confidence_level": "high",
+                    "evidence": [],
+                    "reasoning": "test inference",
+                    "candidate_scores": {},
+                    "factors": {},
+                    "version": "1.0.0",
+                },
+            ),
+            "middleware": [],
+        },
+        "confidence_assessment": {
+            "callable": node(
+                "confidence_assessment",
+                "confidence_assessed",
+                confidence_assessment={
+                    "confidence_level": "high",
+                    "raw_index": 85.0,
+                    "signal_scores": {},
+                    "weights": {},
+                    "uncertainty_indicators": [],
+                    "version": "1.0.0",
+                },
+                confidence_level="high",
+            ),
+            "middleware": [],
+        },
         "explainer": {
             "callable": node(
                 "explainer",
@@ -251,6 +285,8 @@ def test_verifier_retry_plan_includes_product_ranker(monkeypatch):
         "predictor",
         "product_ranker",
         "verifier",
+        "mechanism_inference",
+        "confidence_assessment",
         "explainer",
     ]
     assert result["retry_count"]["predictor"] == 1
@@ -262,7 +298,14 @@ def test_verifier_retry_plan_includes_product_ranker(monkeypatch):
     [
         (
             "predictor",
-            ["predictor", "product_ranker", "verifier", "explainer"],
+            [
+                "predictor",
+                "product_ranker",
+                "verifier",
+                "mechanism_inference",
+                "confidence_assessment",
+                "explainer",
+            ],
         ),
         (
             "retriever",
@@ -272,6 +315,8 @@ def test_verifier_retry_plan_includes_product_ranker(monkeypatch):
                 "predictor",
                 "product_ranker",
                 "verifier",
+                "mechanism_inference",
+                "confidence_assessment",
                 "explainer",
             ],
         ),
@@ -467,6 +512,8 @@ def test_retriever_retry_workflow_passes_through_product_ranker(monkeypatch):
         "predictor",
         "product_ranker",
         "verifier",
+        "mechanism_inference",
+        "confidence_assessment",
         "explainer",
     ]
     assert result["retry_count"]["retriever"] == 1
@@ -527,6 +574,8 @@ def test_verifier_retry_reranks_updated_prediction(monkeypatch):
         "predictor",
         "product_ranker",
         "verifier",
+        "mechanism_inference",
+        "confidence_assessment",
         "explainer",
     ]
     assert result["retry_count"]["predictor"] == 1
@@ -597,7 +646,7 @@ def test_workflow_exception_in_explainer_preserves_verified_state(monkeypatch):
     assert result["workflow_error"]["stage"] == "explainer"
     assert result["workflow_error"]["error_type"] == "ValueError"
     assert result["workflow_error"]["message"] == "explanation failed"
-    assert result["workflow_error"]["last_completed_agent"] == "verifier"
+    assert result["workflow_error"]["last_completed_agent"] == "confidence_assessment"
     assert any(
         "Workflow failed at explainer: ValueError: explanation failed"
         in warning
@@ -610,6 +659,8 @@ def test_workflow_exception_in_explainer_preserves_verified_state(monkeypatch):
         "predictor",
         "product_ranker",
         "verifier",
+        "mechanism_inference",
+        "confidence_assessment",
         "explainer",
     ]
 

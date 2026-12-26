@@ -5,6 +5,8 @@ from agents.predictor import predict_reaction as predictor
 from agents.verifier import verifier_agent as verifier
 from agents.product_ranker_agent import product_ranker_agent as product_ranker
 from agents.pre_review import pre_review_agent
+from agents.mechanism_inference import mechanism_inference_agent
+from agents.confidence_assessment import confidence_assessment_agent
 
 from prompts import (
     Validator_prompt,
@@ -124,6 +126,25 @@ AGENT_REGISTRY = {
                 "callable": require_post_prediction_review
             }
         ]
+    },
+
+    "mechanism_inference": {
+        "description": "Infers reaction mechanism (SN1/SN2/Oxidation/unknown/uncertain) "
+        "with evidence and reasoning. Inference only; does not validate.",
+        "callable": mechanism_inference_agent,
+        "prompt": "",
+        "tools": [],
+        "middleware": []
+    },
+
+    "confidence_assessment": {
+        "description": "Assesses prediction confidence and uncertainty from "
+        "separated signals (verification, ranker, model beam, structural). "
+        "Non-probabilistic.",
+        "callable": confidence_assessment_agent,
+        "prompt": "",
+        "tools": [],
+        "middleware": []
     },
 
     "explainer": {

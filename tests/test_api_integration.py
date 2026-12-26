@@ -498,16 +498,37 @@ def test_predict_end_to_end_with_persistence(
         ).scalar_one()
         assert step_count > 0
 
-        prediction = conn.execute(
+        rows = conn.execute(
             text(
-                "SELECT prediction, confidence FROM predictions "
+                "SELECT attempt_no, prediction, confidence, prediction_metadata "
+                "FROM predictions "
                 "WHERE workflow_run_id = :run_id "
-                "ORDER BY attempt_no DESC LIMIT 1"
+                "ORDER BY attempt_no ASC"
             ),
             {"run_id": run.id},
-        ).one()
-        assert prediction.prediction == "CC=O"
-        assert float(prediction.confidence) == pytest.approx(0.92)
+        ).all()
+        # Attempt 1 preserves the historical predictor row and its numeric
+        # model score; the final row is the post-verifier outcome.
+        assert rows[0].attempt_no == 1
+        assert all(
+            row.attempt_no == index + 1 for index, row in enumerate(rows)
+        )
+        assert len(rows) >= 2
+        assert rows[0].prediction == "CC=O"
+        assert float(rows[0].confidence) == pytest.approx(0.92)
+        final_row = rows[-1]
+        assert final_row.prediction == "CC=O"
+        assert final_row.confidence is None
+        assert final_row.prediction_metadata["finalized"] is True
+        assert final_row.prediction_metadata["confidence_assessment"][
+            "confidence_level"
+        ] in {"high", "medium", "low", "uncertain"}
+        assert final_row.prediction_metadata["mechanism_inference"][
+            "mechanism"
+        ] in {"SN1", "SN2", "Oxidation", "unknown", "uncertain"}
+        assert final_row.prediction_metadata["verification_metadata"][
+            "status"
+        ] == "verified"
 
 
 class _WrongProductPredictor(_FakePredictor):
