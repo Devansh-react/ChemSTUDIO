@@ -292,6 +292,78 @@ def test_auth_lifecycle(api_client, registered_user):
     assert revoked_again.status_code == 404
 
 
+def test_default_api_key_scopes_and_scope_validation(api_client):
+    email = f"scopes_{uuid4().hex[:12]}@example.com"
+    password = "SecurePass123!"
+    registered = api_client.post(
+        "/auth/register",
+        json={"email": email, "password": password},
+    )
+    assert registered.status_code == 201, registered.text
+    assert registered.json()["api_key"]["scopes"] == ["predict"]
+
+    login = api_client.post(
+        "/auth/login", json={"email": email, "password": password}
+    )
+    assert login.status_code == 200, login.text
+    assert login.json()["api_key"]["scopes"] == ["predict"]
+    headers = {"X-API-Key": registered.json()["api_key"]["api_key"]}
+
+    omitted = api_client.post(
+        "/auth/api-keys",
+        headers=headers,
+        json={"name": "default-scopes"},
+    )
+    assert omitted.status_code == 200, omitted.text
+    assert omitted.json()["scopes"] == ["predict"]
+
+    empty = api_client.post(
+        "/auth/api-keys",
+        headers=headers,
+        json={"name": "no-scopes", "scopes": []},
+    )
+    assert empty.status_code == 200, empty.text
+    assert empty.json()["scopes"] == []
+    denied = api_client.post(
+        "/predict",
+        headers={"X-API-Key": empty.json()["api_key"]},
+        json={"reactants": "CCO", "mechanism": "Oxidation"},
+    )
+    assert denied.status_code == 403
+    denied_body = denied.json()
+    assert denied_body["error"]["code"] == "forbidden"
+    assert "predict" in denied_body["error"]["message"]
+    assert denied_body["error"]["request_id"] == denied.headers["x-request-id"]
+
+    unsupported = api_client.post(
+        "/auth/api-keys",
+        headers=headers,
+        json={"name": "bad-scope", "scopes": ["predict", "admin"]},
+    )
+    assert unsupported.status_code == 422
+    unsupported_body = unsupported.json()
+    assert unsupported_body["error"]["code"] == "validation_error"
+    assert unsupported_body["error"]["details"][0]["field"] == "scopes"
+    assert "Unsupported API key scope" in unsupported_body["error"]["details"][0][
+        "message"
+    ]
+
+    frontend_scopes = [
+        "predict",
+        "documents:read",
+        "documents:write",
+        "reviews:read",
+        "reviews:write",
+    ]
+    frontend = api_client.post(
+        "/auth/api-keys",
+        headers=headers,
+        json={"name": "frontend", "scopes": frontend_scopes},
+    )
+    assert frontend.status_code == 200, frontend.text
+    assert frontend.json()["scopes"] == frontend_scopes
+
+
 def test_registration_stores_argon2_password_hash(
     api_client, registered_user, test_engine
 ):
@@ -385,7 +457,9 @@ def test_expired_api_key_returns_403_not_500(
     )
 
     assert response.status_code == 403
-    assert response.json()["detail"] == "API key expired"
+    body = response.json()
+    assert body["error"]["code"] == "forbidden"
+    assert body["error"]["message"] == "API key expired"
 
 
 def test_deactivated_user_key_is_rejected(
@@ -402,7 +476,9 @@ def test_deactivated_user_key_is_rejected(
     )
 
     assert response.status_code == 403
-    assert response.json()["detail"] == "Account is deactivated"
+    body = response.json()
+    assert body["error"]["code"] == "forbidden"
+    assert body["error"]["message"] == "Account is deactivated"
 
 
 def test_predict_requires_api_key(api_client):
@@ -412,6 +488,9 @@ def test_predict_requires_api_key(api_client):
     )
 
     assert response.status_code == 401
+    body = response.json()
+    assert body["error"]["code"] == "unauthorized"
+    assert body["error"]["request_id"] == response.headers["x-request-id"]
 
 
 def test_predict_requires_predict_scope(api_client, registered_user):
@@ -774,9 +853,18 @@ def test_predict_accepts_owned_completed_document_id(
         lambda query, candidates, top_k=8: candidates[:top_k],
     )
 
+    # Create a key with predict + documents:read scope for prediction with documents
+    doc_key = api_client.post(
+        "/auth/api-keys",
+        headers=registered_user["headers"],
+        json={"name": "doc-reader", "scopes": ["predict", "documents:read"]},
+    )
+    assert doc_key.status_code == 200, doc_key.text
+    doc_headers = {"X-API-Key": doc_key.json()["api_key"]}
+
     response = api_client.post(
         "/predict",
-        headers=registered_user["headers"],
+        headers=doc_headers,
         json={
             "reactants": "CCO",
             "mechanism": "Oxidation",
@@ -806,6 +894,7 @@ def test_predict_accepts_owned_completed_document_id(
 def test_predict_rejects_another_users_document_id(
     api_client, registered_user, fake_externals, test_engine
 ):
+    # Create a second user whose document we'll try to access
     other = api_client.post(
         "/auth/register",
         json={
@@ -817,9 +906,20 @@ def test_predict_rejects_another_users_document_id(
         test_engine, other["user"]["id"], "other-document-checksum"
     )
 
+    # registered_user now has only ["predict"] scope; document_ids require
+    # documents:read. Create a key with both scopes for user A to try to
+    # access user B's document.
+    cross_doc_key = api_client.post(
+        "/auth/api-keys",
+        headers=registered_user["headers"],
+        json={"name": "cross-doc-reader", "scopes": ["predict", "documents:read"]},
+    )
+    assert cross_doc_key.status_code == 200, cross_doc_key.text
+    cross_doc_headers = {"X-API-Key": cross_doc_key.json()["api_key"]}
+
     response = api_client.post(
         "/predict",
-        headers=registered_user["headers"],
+        headers=cross_doc_headers,
         json={
             "reactants": "CCO",
             "mechanism": "Oxidation",
@@ -827,8 +927,11 @@ def test_predict_rejects_another_users_document_id(
         },
     )
 
+    # User A cannot access user B's document - should return 404
     assert response.status_code == 404
-    assert "Document not found" in response.json()["detail"]
+    body = response.json()
+    assert body["error"]["code"] == "not_found"
+    assert "Document not found" in body["error"]["message"]
 
 
 def test_predict_document_ids_require_documents_read_scope(
@@ -854,7 +957,9 @@ def test_predict_document_ids_require_documents_read_scope(
     )
 
     assert response.status_code == 403
-    assert "documents:read" in response.json()["detail"]
+    body = response.json()
+    assert body["error"]["code"] == "forbidden"
+    assert "documents:read" in body["error"]["message"]
 
 
 def test_predict_rejects_legacy_pdf_path_outside_allowed_roots(
@@ -874,7 +979,9 @@ def test_predict_rejects_legacy_pdf_path_outside_allowed_roots(
     )
 
     assert response.status_code == 400
-    assert "PDF_CONTEXT_ALLOWED_ROOTS" in response.json()["detail"]
+    body = response.json()
+    assert body["error"]["code"] == "bad_request"
+    assert "PDF_CONTEXT_ALLOWED_ROOTS" in body["error"]["message"]
 
 
 def test_predict_rejects_non_pdf_legacy_context(
@@ -891,4 +998,6 @@ def test_predict_rejects_non_pdf_legacy_context(
     )
 
     assert response.status_code == 400
-    assert "must be PDF files" in response.json()["detail"]
+    body = response.json()
+    assert body["error"]["code"] == "bad_request"
+    assert "must be PDF files" in body["error"]["message"]

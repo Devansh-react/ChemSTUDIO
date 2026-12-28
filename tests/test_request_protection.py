@@ -25,7 +25,9 @@ def test_request_timeout_returns_504_without_a_partial_response():
         response = client.get("/slow")
 
     assert response.status_code == 504
-    assert response.json() == {"detail": "Request timed out."}
+    body = response.json()
+    assert body["error"]["code"] == "request_timeout"
+    assert body["error"]["message"] == "Request timed out."
 
 
 def test_prediction_concurrency_limiter_bounds_active_work():

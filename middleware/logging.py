@@ -115,6 +115,11 @@ class RequestContextMiddleware:
         request_id = (
             supplied if _VALID_REQUEST_ID.match(supplied) else uuid4().hex
         )
+        # Preserve the resolved ID on the ASGI scope state so exception
+        # handlers running outside this middleware (unhandled 500s) can still
+        # report the same request_id in the error envelope and header.
+        scope.setdefault("state", {})
+        scope["state"]["request_id"] = request_id
         token = request_id_var.set(request_id)
         started = time.perf_counter()
         status_code = 500
@@ -126,9 +131,13 @@ class RequestContextMiddleware:
                 response_started = True
                 status_code = int(message["status"])
                 message.setdefault("headers", [])
-                message["headers"].append(
-                    (b"x-request-id", request_id.encode("latin-1"))
-                )
+                if not any(
+                    key.lower() == b"x-request-id"
+                    for key, _ in message["headers"]
+                ):
+                    message["headers"].append(
+                        (b"x-request-id", request_id.encode("latin-1"))
+                    )
             await send(message)
 
         client = scope.get("client")

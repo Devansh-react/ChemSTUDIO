@@ -36,6 +36,16 @@ def _fake_ingestion(recorded: list[Path]):
     return fake_pdf_upload
 
 
+def _write_headers(api_client, user: dict, name: str = "doc-writer") -> dict:
+    created = api_client.post(
+        "/auth/api-keys",
+        headers=user["headers"],
+        json={"name": name, "scopes": ["documents:write"]},
+    )
+    assert created.status_code == 200, created.text
+    return {"X-API-Key": created.json()["api_key"]}
+
+
 def test_upload_pdf_stores_file_and_returns_references(
     api_client, registered_user, monkeypatch, tmp_path
 ):
@@ -49,7 +59,7 @@ def test_upload_pdf_stores_file_and_returns_references(
 
     response = api_client.post(
         "/documents/upload",
-        headers=registered_user["headers"],
+        headers=_write_headers(api_client, registered_user),
         files={"file": ("paper.pdf", PDF_BYTES, "application/pdf")},
     )
 
@@ -106,7 +116,7 @@ def test_reused_upload_removes_the_new_temporary_copy(
 
     response = api_client.post(
         "/documents/upload",
-        headers=registered_user["headers"],
+        headers=_write_headers(api_client, registered_user),
         files={"file": ("paper.pdf", PDF_BYTES, "application/pdf")},
     )
 
@@ -123,7 +133,7 @@ def test_upload_rejects_non_pdf_content_type(
 
     response = api_client.post(
         "/documents/upload",
-        headers=registered_user["headers"],
+        headers=_write_headers(api_client, registered_user),
         files={"file": ("paper.pdf", PDF_BYTES, "text/plain")},
     )
 
@@ -137,7 +147,7 @@ def test_upload_rejects_invalid_pdf_signature(
 
     response = api_client.post(
         "/documents/upload",
-        headers=registered_user["headers"],
+        headers=_write_headers(api_client, registered_user),
         files={"file": ("paper.pdf", b"not a pdf", "application/pdf")},
     )
 
@@ -153,7 +163,7 @@ def test_upload_rejects_oversized_pdf(
 
     response = api_client.post(
         "/documents/upload",
-        headers=registered_user["headers"],
+        headers=_write_headers(api_client, registered_user),
         files={"file": ("paper.pdf", PDF_BYTES, "application/pdf")},
     )
 

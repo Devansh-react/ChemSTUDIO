@@ -10,13 +10,18 @@ import secrets
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import select
 
 from database.database import Database, get_database
 from database.models import User, ApiKey
 from database.service import DatabaseService
-from api.auth import hash_api_key, get_api_key_record, get_current_user
+from api.auth import (
+    SUPPORTED_API_KEY_SCOPES,
+    hash_api_key,
+    get_api_key_record,
+    get_current_user,
+)
 from middleware.rate_limit import (
     check_login_allowed,
     clear_login_failures,
@@ -28,15 +33,9 @@ from services.document_cleanup_service import DocumentCleanupService
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
-DEFAULT_API_KEY_SCOPES = [
-    "predict",
-    "validate",
-    "explain",
-    "documents:read",
-    "documents:write",
-    "reviews:read",
-    "reviews:write",
-]
+# Registration and login issue least-privilege keys. Additional capabilities
+# are granted only through explicit /auth/api-keys creation.
+DEFAULT_API_KEY_SCOPES = ["predict"]
 
 
 # Request/Response Models
@@ -54,8 +53,23 @@ class LoginRequest(BaseModel):
 
 class ApiKeyCreateRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=255)
-    scopes: list[str] = Field(default=["predict"])
+    scopes: list[str] = Field(default_factory=lambda: ["predict"])
     expires_in_days: int | None = Field(None, ge=1, le=365)
+
+    @field_validator("scopes")
+    @classmethod
+    def validate_scopes(cls, scopes: list[str]) -> list[str]:
+        unsupported = sorted(
+            {scope for scope in scopes if scope not in SUPPORTED_API_KEY_SCOPES}
+        )
+        if unsupported:
+            supported = ", ".join(sorted(SUPPORTED_API_KEY_SCOPES))
+            raise ValueError(
+                "Unsupported API key scope(s): "
+                f"{', '.join(unsupported)}. Supported scopes: {supported}."
+            )
+        # Preserve request order while removing accidental duplicates.
+        return list(dict.fromkeys(scopes))
 
 
 class ApiKeyResponse(BaseModel):

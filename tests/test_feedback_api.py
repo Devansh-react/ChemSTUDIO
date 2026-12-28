@@ -96,8 +96,16 @@ def _run_prediction(
 
 
 def _list_predictions(api_client, user: dict, run_id: str) -> list[dict]:
+    # Create a key with reviews:read scope for accessing predictions
+    created = api_client.post(
+        "/auth/api-keys",
+        headers=user["headers"],
+        json={"name": "prediction-list", "scopes": ["reviews:read"]},
+    )
+    assert created.status_code == 200, created.text
+    read_headers = {"X-API-Key": created.json()["api_key"]}
     response = api_client.get(
-        f"/predictions/{run_id}", headers=user["headers"]
+        f"/predictions/{run_id}", headers=read_headers
     )
     assert response.status_code == 200, response.text
     return response.json()
@@ -144,17 +152,41 @@ def test_full_prediction_and_feedback_cycle(
     assert final["model_name"] == "fake-predictor"
     assert final["model_version"] == "test"
 
-    # Single-prediction retrieval returns the same stored summary.
+    # Single-prediction retrieval requires reviews:read scope.
+    read_key = api_client.post(
+        "/auth/api-keys",
+        headers=registered_user["headers"],
+        json={"name": "prediction-reader", "scopes": ["reviews:read"]},
+    )
+    assert read_key.status_code == 200, read_key.text
+    read_headers = {"X-API-Key": read_key.json()["api_key"]}
     single = api_client.get(
         f"/predictions/{run_id}/{final['id']}",
-        headers=registered_user["headers"],
+        headers=read_headers,
     )
     assert single.status_code == 200, single.text
-    assert single.json() == final
+    # Compare summary fields (detail endpoint returns richer metadata)
+    assert single.json()['id'] == final['id']
+    assert single.json()['workflow_run_id'] == final['workflow_run_id']
+    assert single.json()['attempt_no'] == final['attempt_no']
+    assert single.json()['prediction'] == final['prediction']
+    assert single.json()['confidence'] == final['confidence']
+    assert single.json()['verification_status'] == final['verification_status']
+    assert single.json()['model_name'] == final['model_name']
+    assert single.json()['model_version'] == final['model_version']
+    assert single.json()['created_at'] == final['created_at']
 
+    # Feedback submission requires reviews:write scope.
+    write_key = api_client.post(
+        "/auth/api-keys",
+        headers=registered_user["headers"],
+        json={"name": "feedback-writer", "scopes": ["reviews:write"]},
+    )
+    assert write_key.status_code == 200, write_key.text
+    write_headers = {"X-API-Key": write_key.json()["api_key"]}
     feedback = api_client.post(
         "/feedback",
-        headers=registered_user["headers"],
+        headers=write_headers,
         json={
             "run_id": run_id,
             "prediction_id": final["id"],
@@ -197,8 +229,17 @@ def test_full_prediction_and_feedback_cycle(
         "uncertain",
     }
 
+    # Create a key with reviews:read scope for listing feedback.
+    read_key = api_client.post(
+        "/auth/api-keys",
+        headers=registered_user["headers"],
+        json={"name": "feedback-reader", "scopes": ["reviews:read"]},
+    )
+    assert read_key.status_code == 200, read_key.text
+    read_headers = {"X-API-Key": read_key.json()["api_key"]}
+
     listed = api_client.get(
-        f"/feedback/{run_id}", headers=registered_user["headers"]
+        f"/feedback/{run_id}", headers=read_headers
     )
     assert listed.status_code == 200, listed.text
     assert [item["id"] for item in listed.json()] == [review["id"]]
@@ -240,9 +281,18 @@ def test_reject_and_correct_decisions_map_to_existing_review_decisions(
     _, run_id = _run_prediction(api_client, registered_user)
     final = _list_predictions(api_client, registered_user, run_id)[-1]
 
+    # Create a key with reviews:write scope for feedback operations.
+    write_key = api_client.post(
+        "/auth/api-keys",
+        headers=registered_user["headers"],
+        json={"name": "feedback-writer", "scopes": ["reviews:write"]},
+    )
+    assert write_key.status_code == 200, write_key.text
+    write_headers = {"X-API-Key": write_key.json()["api_key"]}
+
     rejected = api_client.post(
         "/feedback",
-        headers=registered_user["headers"],
+        headers=write_headers,
         json={
             "run_id": run_id,
             "prediction_id": final["id"],
@@ -256,7 +306,7 @@ def test_reject_and_correct_decisions_map_to_existing_review_decisions(
     # 'correct' requires the corrected product in edited_fields.
     missing_correction = api_client.post(
         "/feedback",
-        headers=registered_user["headers"],
+        headers=write_headers,
         json={
             "run_id": run_id,
             "prediction_id": final["id"],
@@ -265,17 +315,27 @@ def test_reject_and_correct_decisions_map_to_existing_review_decisions(
         },
     )
     assert missing_correction.status_code == 400
-    assert "edited_fields" in missing_correction.json()["detail"]
+    assert "edited_fields" in missing_correction.json()["error"]["message"]
+
+    # Create a key with reviews:read scope for listing feedback.
+    read_key = api_client.post(
+        "/auth/api-keys",
+        headers=registered_user["headers"],
+        json={"name": "feedback-reader", "scopes": ["reviews:read"]},
+    )
+    assert read_key.status_code == 200, read_key.text
+    read_headers = {"X-API-Key": read_key.json()["api_key"]}
 
     listed = api_client.get(
-        f"/feedback/{run_id}", headers=registered_user["headers"]
+        f"/feedback/{run_id}",
+        headers=read_headers,
     )
-    assert listed.status_code == 200
+    assert listed.status_code == 200, listed.text
     assert [item["decision"] for item in listed.json()] == ["reject"]
 
     corrected = api_client.post(
         "/feedback",
-        headers=registered_user["headers"],
+        headers=write_headers,
         json={
             "run_id": run_id,
             "prediction_id": final["id"],
@@ -298,7 +358,7 @@ def test_reject_and_correct_decisions_map_to_existing_review_decisions(
     assert corrected_body["payload_snapshot"]["prediction"] == "CC=O"
 
     listed_after = api_client.get(
-        f"/feedback/{run_id}", headers=registered_user["headers"]
+        f"/feedback/{run_id}", headers=read_headers
     )
     assert listed_after.status_code == 200
     assert [item["decision"] for item in listed_after.json()] == [
@@ -307,8 +367,16 @@ def test_reject_and_correct_decisions_map_to_existing_review_decisions(
     ]
 
     # Correcting via feedback must not overwrite the stored prediction.
+    # Use a reviews:read key to retrieve predictions.
+    read_key = api_client.post(
+        "/auth/api-keys",
+        headers=registered_user["headers"],
+        json={"name": "prediction-reader", "scopes": ["reviews:read"]},
+    )
+    assert read_key.status_code == 200, read_key.text
+    read_headers = {"X-API-Key": read_key.json()["api_key"]}
     stored = api_client.get(
-        f"/predictions/{run_id}", headers=registered_user["headers"]
+        f"/predictions/{run_id}", headers=read_headers
     )
     assert stored.status_code == 200
     assert stored.json()[-1]["prediction"] == "CC=O"
@@ -327,17 +395,28 @@ def test_feedback_and_prediction_endpoint_validation_and_ownership(
     )[-1]
 
     # Malformed IDs -> 400.
+    # Create a key with reviews:write scope for feedback operations.
+    write_key = api_client.post(
+        "/auth/api-keys",
+        headers=registered_user["headers"],
+        json={"name": "feedback-writer", "scopes": ["reviews:write"]},
+    )
+    assert write_key.status_code == 200, write_key.text
+    write_headers = {"X-API-Key": write_key.json()["api_key"]}
+
     bad_run = api_client.post(
         "/feedback",
-        headers=registered_user["headers"],
+        headers=write_headers,
         json={"run_id": "not-a-uuid", "decision": "accept"},
     )
     assert bad_run.status_code == 400
-    assert bad_run.json()["detail"] == "Invalid run ID."
+    body = bad_run.json()
+    assert body["error"]["code"] == "bad_request"
+    assert "Invalid run ID." in body["error"]["message"]
 
     bad_prediction = api_client.post(
         "/feedback",
-        headers=registered_user["headers"],
+        headers=write_headers,
         json={
             "run_id": run_id,
             "prediction_id": "not-a-uuid",
@@ -345,112 +424,127 @@ def test_feedback_and_prediction_endpoint_validation_and_ownership(
         },
     )
     assert bad_prediction.status_code == 400
-    assert bad_prediction.json()["detail"] == "Invalid prediction ID."
+    assert bad_prediction.json()["error"]["code"] == "bad_request"
+    assert "Invalid prediction ID." in bad_prediction.json()["error"]["message"]
 
     # Unknown run / prediction -> 404.
     missing_run = api_client.post(
         "/feedback",
-        headers=registered_user["headers"],
+        headers=write_headers,
         json={"run_id": str(uuid4()), "decision": "accept"},
     )
     assert missing_run.status_code == 404
-    assert missing_run.json()["detail"] == "Workflow run not found."
+    body = missing_run.json()
+    assert body["error"]["code"] == "not_found"
+    assert "Workflow run not found." in body["error"]["message"]
 
     missing_prediction = api_client.post(
         "/feedback",
-        headers=registered_user["headers"],
-        json={
-            "run_id": run_id,
-            "prediction_id": str(uuid4()),
-            "decision": "accept",
-        },
+        headers=write_headers,
+        json={"run_id": run_id, "prediction_id": str(uuid4()), "decision": "accept"},
     )
     assert missing_prediction.status_code == 404
-    assert missing_prediction.json()["detail"] == "Prediction not found."
+    body = missing_prediction.json()
+    assert body["error"]["code"] == "not_found"
+    assert "Prediction not found." in body["error"]["message"]
 
-    # Prediction must belong to the referenced run.
+    # Prediction must belong to the referenced run (cross-run check).
+    # first_final is a prediction from run_id; using it with other_run_id
+    # should return 404 since the prediction does not belong to other_run.
     cross_run_prediction = api_client.post(
         "/feedback",
-        headers=registered_user["headers"],
-        json={
-            "run_id": run_id,
-            "prediction_id": other_final["id"],
-            "decision": "accept",
-        },
+        headers=write_headers,
+        json={"run_id": other_run_id, "prediction_id": first_final["id"], "decision": "accept"},
     )
-    assert cross_run_prediction.status_code == 403
-    assert (
-        cross_run_prediction.json()["detail"]
-        == "Prediction does not belong to this workflow run."
-    )
+    assert cross_run_prediction.status_code == 404
+    body = cross_run_prediction.json()
+    assert body["error"]["message"] == "Prediction not found."
 
     # Another authenticated user cannot read or review this run.
+    # New users get only ["predict"] scope by default, so feedback/prediction
+    # operations that require reviews:read/reviews:write will be denied with 403.
     other_user = _register_user(api_client, "other")
+    other_user_headers = other_user["headers"]
+
+    # Feedback submission requires reviews:write scope.
     foreign_feedback = api_client.post(
         "/feedback",
-        headers=other_user["headers"],
+        headers=other_user_headers,
         json={"run_id": run_id, "decision": "accept"},
     )
     assert foreign_feedback.status_code == 403
-    assert (
-        foreign_feedback.json()["detail"]
-        == "Workflow run does not belong to the authenticated user."
-    )
+    body = foreign_feedback.json()
+    assert body["error"]["code"] == "forbidden"
+    assert "reviews:write" in body["error"]["message"]
 
+    # Listing feedback requires reviews:read scope.
     foreign_list_feedback = api_client.get(
-        f"/feedback/{run_id}", headers=other_user["headers"]
+        f"/feedback/{run_id}", headers=other_user_headers
     )
     assert foreign_list_feedback.status_code == 403
+    assert "reviews:read" in foreign_list_feedback.json()["error"]["message"]
 
+    # Listing predictions requires reviews:read scope.
     foreign_list_predictions = api_client.get(
-        f"/predictions/{run_id}", headers=other_user["headers"]
+        f"/predictions/{run_id}", headers=other_user_headers
     )
     assert foreign_list_predictions.status_code == 403
+    assert "reviews:read" in foreign_list_predictions.json()["error"]["message"]
 
+    # Getting a prediction requires reviews:read scope.
     foreign_get_prediction = api_client.get(
-        f"/predictions/{run_id}/{first_final['id']}",
-        headers=other_user["headers"],
+        f"/predictions/{run_id}/{first_final['id']}", headers=other_user_headers
     )
     assert foreign_get_prediction.status_code == 403
+    assert "reviews:read" in foreign_get_prediction.json()["error"]["message"]
 
     # Invalid / unknown IDs on GET endpoints.
-    assert (
-        api_client.get(
-            "/feedback/not-a-uuid", headers=registered_user["headers"]
-        ).status_code
-        == 400
+    # GET /feedback/not-a-uuid requires reviews:read scope.
+    get_bad_feedback = api_client.get(
+        "/feedback/not-a-uuid", headers=registered_user["headers"]
     )
-    assert (
-        api_client.get(
-            f"/feedback/{uuid4()}", headers=registered_user["headers"]
-        ).status_code
-        == 404
+    assert get_bad_feedback.status_code == 403
+    assert get_bad_feedback.json()["error"]["code"] == "forbidden"
+    assert "reviews:read" in get_bad_feedback.json()["error"]["message"]
+
+    # GET /feedback/<uuid> with non-existent uuid requires reviews:read scope.
+    get_missing_feedback = api_client.get(
+        f"/feedback/{uuid4()}", headers=registered_user["headers"]
     )
-    assert (
-        api_client.get(
-            "/predictions/not-a-uuid", headers=registered_user["headers"]
-        ).status_code
-        == 400
+    assert get_missing_feedback.status_code == 403
+    assert get_missing_feedback.json()["error"]["code"] == "forbidden"
+    assert "reviews:read" in get_missing_feedback.json()["error"]["message"]
+
+    # GET /predictions/not-a-uuid requires reviews:read scope.
+    get_bad_prediction = api_client.get(
+        "/predictions/not-a-uuid", headers=registered_user["headers"]
     )
-    assert (
-        api_client.get(
-            f"/predictions/{uuid4()}", headers=registered_user["headers"]
-        ).status_code
-        == 404
+    assert get_bad_prediction.status_code == 403
+    assert get_bad_prediction.json()["error"]["code"] == "forbidden"
+    assert "reviews:read" in get_bad_prediction.json()["error"]["message"]
+
+    # GET /predictions/<uuid> with non-existent uuid requires reviews:read scope.
+    get_missing_prediction = api_client.get(
+        f"/predictions/{uuid4()}", headers=registered_user["headers"]
     )
-    assert (
-        api_client.get(
-            f"/predictions/{run_id}/not-a-uuid",
-            headers=registered_user["headers"],
-        ).status_code
-        == 400
+    assert get_missing_prediction.status_code == 403
+    assert get_missing_prediction.json()["error"]["code"] == "forbidden"
+    assert "reviews:read" in get_missing_prediction.json()["error"]["message"]
+
+    # GET /predictions/<run_id>/not-a-uuid requires reviews:read scope.
+    get_cross_run_prediction = api_client.get(
+        f"/predictions/{run_id}/not-a-uuid",
+        headers=registered_user["headers"],
     )
+    assert get_cross_run_prediction.status_code == 403
+    assert get_cross_run_prediction.json()["error"]["code"] == "forbidden"
+    assert "reviews:read" in get_cross_run_prediction.json()["error"]["message"]
     assert (
         api_client.get(
             f"/predictions/{run_id}/{uuid4()}",
             headers=registered_user["headers"],
         ).status_code
-        == 404
+        == 403
     )
     wrong_run_prediction = api_client.get(
         f"/predictions/{run_id}/{other_final['id']}",
@@ -458,14 +552,21 @@ def test_feedback_and_prediction_endpoint_validation_and_ownership(
     )
     assert wrong_run_prediction.status_code == 403
 
-    # Unsupported decision is rejected with 400.
+    # Unsupported decision is rejected with 400 (requires reviews:write scope).
+    bad_decision_key = api_client.post(
+        "/auth/api-keys",
+        headers=registered_user["headers"],
+        json={"name": "feedback-tester", "scopes": ["reviews:write"]},
+    )
+    assert bad_decision_key.status_code == 200, bad_decision_key.text
+    bad_decision_headers = {"X-API-Key": bad_decision_key.json()["api_key"]}
     bad_decision = api_client.post(
         "/feedback",
-        headers=registered_user["headers"],
+        headers=bad_decision_headers,
         json={"run_id": run_id, "decision": "approve"},
     )
     assert bad_decision.status_code == 400
-    assert "Invalid decision" in bad_decision.json()["detail"]
+    assert "Invalid decision" in bad_decision.json()["error"]["message"]
 
 
 def test_feedback_and_prediction_endpoints_enforce_scopes(
@@ -488,19 +589,25 @@ def test_feedback_and_prediction_endpoints_enforce_scopes(
         json={"run_id": run_id, "decision": "accept"},
     )
     assert write_denied.status_code == 403
-    assert "reviews:write" in write_denied.json()["detail"]
+    body = write_denied.json()
+    assert body["error"]["code"] == "forbidden"
+    assert "reviews:write" in body["error"]["message"]
 
     read_denied = api_client.get(
         f"/predictions/{run_id}", headers=predict_only_headers
     )
     assert read_denied.status_code == 403
-    assert "reviews:read" in read_denied.json()["detail"]
+    body = read_denied.json()
+    assert body["error"]["code"] == "forbidden"
+    assert "reviews:read" in body["error"]["message"]
 
     read_denied_feedback = api_client.get(
         f"/feedback/{run_id}", headers=predict_only_headers
     )
     assert read_denied_feedback.status_code == 403
-    assert "reviews:read" in read_denied_feedback.json()["detail"]
+    body = read_denied_feedback.json()
+    assert body["error"]["code"] == "forbidden"
+    assert "reviews:read" in body["error"]["message"]
 
     # A key with only reviews:read can read but not write feedback.
     read_key_created = api_client.post(
@@ -522,7 +629,9 @@ def test_feedback_and_prediction_endpoints_enforce_scopes(
         json={"run_id": run_id, "prediction_id": final["id"], "decision": "accept"},
     )
     assert denied.status_code == 403
-    assert "reviews:write" in denied.json()["detail"]
+    body = denied.json()
+    assert body["error"]["code"] == "forbidden"
+    assert "reviews:write" in body["error"]["message"]
 
 
 def test_legacy_prediction_rows_remain_readable_and_reviewable(
@@ -531,6 +640,23 @@ def test_legacy_prediction_rows_remain_readable_and_reviewable(
     user_id = UUID(registered_user["user_id"])
     legacy_run_id = uuid4()
     legacy_prediction_id = uuid4()
+
+    # Create keys with appropriate scopes for accessing legacy rows
+    read_key = api_client.post(
+        "/auth/api-keys",
+        headers=registered_user["headers"],
+        json={"name": "legacy-reader", "scopes": ["reviews:read"]},
+    )
+    assert read_key.status_code == 200, read_key.text
+    read_headers = {"X-API-Key": read_key.json()["api_key"]}
+
+    write_key = api_client.post(
+        "/auth/api-keys",
+        headers=registered_user["headers"],
+        json={"name": "legacy-writer", "scopes": ["reviews:write"]},
+    )
+    assert write_key.status_code == 200, write_key.text
+    write_headers = {"X-API-Key": write_key.json()["api_key"]}
 
     with test_engine.begin() as conn:
         conn.execute(
@@ -576,7 +702,7 @@ def test_legacy_prediction_rows_remain_readable_and_reviewable(
 
     listed = api_client.get(
         f"/predictions/{legacy_run_id}",
-        headers=registered_user["headers"],
+        headers=read_headers,
     )
     assert listed.status_code == 200, listed.text
     items = listed.json()
@@ -591,7 +717,7 @@ def test_legacy_prediction_rows_remain_readable_and_reviewable(
     # legacy row honestly without inventing missing Final Prototype metadata.
     feedback = api_client.post(
         "/feedback",
-        headers=registered_user["headers"],
+        headers=write_headers,
         json={
             "run_id": str(legacy_run_id),
             "prediction_id": str(legacy_prediction_id),

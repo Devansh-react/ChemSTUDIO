@@ -291,14 +291,33 @@ def test_live_timeout_failure_is_reported_as_structured_timeout():
     assert result["metadata"] == {"candidate_count": 0}
 
 
-def _unused_local_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
 def test_live_connection_failure_is_reported_as_structured_connection_error():
-    port = _unused_local_port()
+    # Deterministic real connection failure that behaves the same on Linux and
+    # Windows: accept the TCP connection and close it without an HTTP response.
+    # An unconnected loopback port can surface as ConnectTimeout on Windows.
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    listener.settimeout(0.2)
+    port = int(listener.getsockname()[1])
+    stop = threading.Event()
+
+    def close_incoming_connections():
+        while not stop.is_set():
+            try:
+                connection, _ = listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            else:
+                connection.close()
+
+    thread = threading.Thread(
+        target=close_incoming_connections, daemon=True
+    )
+    thread.start()
     adapter = ReactionT5v2Adapter(
         endpoint=f"http://127.0.0.1:{port}",
         timeout=2.0,
@@ -312,6 +331,9 @@ def test_live_connection_failure_is_reported_as_structured_connection_error():
         result = adapter.predict_forward("CCO")
     finally:
         adapter.close()
+        stop.set()
+        listener.close()
+        thread.join(timeout=2)
 
     assert result is not None
     assert result["success"] is False

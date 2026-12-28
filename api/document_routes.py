@@ -17,7 +17,7 @@ from fastapi import (
     UploadFile,
     status,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from starlette.concurrency import run_in_threadpool
 
@@ -45,9 +45,45 @@ ALLOWED_CONTENT_TYPES = {
 
 
 class DocumentUploadResponse(BaseModel):
-    document_id: str
-    db_document_id: str
-    checksum: str
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "document_id": "9f86d081884c7d659a2feaa0c55ad015",
+                    "db_document_id": (
+                        "3f9c1d2e-8a4b-4c6d-9e0f-123456789abc"
+                    ),
+                    "checksum": "9f86d081884c7d659a2feaa0c55ad015",
+                    "filename": "paper.pdf",
+                    "size_bytes": 12345,
+                    "total_pages": 10,
+                    "chunks_created": 42,
+                    "status": "completed",
+                    "ingestion_status": "completed",
+                    "indexing_status": "indexed",
+                    "indexing_version": "v1",
+                    "reused": False,
+                    "repaired": False,
+                }
+            ]
+        }
+    )
+
+    document_id: str = Field(
+        ...,
+        description=(
+            "Legacy upload-response checksum alias. Use db_document_id for "
+            "document APIs and /predict document_ids."
+        ),
+    )
+    db_document_id: str = Field(
+        ...,
+        description=(
+            "Database document UUID; pass this to /documents/{document_id} "
+            "routes, reindex/delete, and POST /predict document_ids."
+        ),
+    )
+    checksum: str = Field(..., description="SHA-256 content checksum.")
     filename: str
     size_bytes: int
     total_pages: int | None = None
@@ -61,7 +97,10 @@ class DocumentUploadResponse(BaseModel):
 
 
 class DocumentListItem(BaseModel):
-    document_id: str
+    document_id: str = Field(
+        ...,
+        description="Database document UUID (not the upload checksum).",
+    )
     filename: str
     checksum: str
     file_size_bytes: int

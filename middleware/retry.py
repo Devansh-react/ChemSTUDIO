@@ -86,8 +86,10 @@ def should_retry_prediction(state: State) -> RetryDecision:
     # ---------------------------------------------------
     # Mechanism validation
     # ---------------------------------------------------
+    # Mechanism validation may be None (not applicable because no mechanism
+    # was supplied). Only an explicit failure triggers a retry.
 
-    if not results.get("mechanism_validation", True):
+    if results.get("mechanism_validation") is False:
 
         if predictor_retry >= MAX_PREDICTOR_RETRIES:
             return {
@@ -105,8 +107,9 @@ def should_retry_prediction(state: State) -> RetryDecision:
     # ---------------------------------------------------
     # Retrieved context validation
     # ---------------------------------------------------
+    # Likewise, None means context validation was advisory (no mechanism).
 
-    if not results.get("retrieved_context_validation", True):
+    if results.get("retrieved_context_validation") is False:
 
         if retriever_retry >= MAX_RETRIEVER_RETRIES:
             return {

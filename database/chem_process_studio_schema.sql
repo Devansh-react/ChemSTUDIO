@@ -336,3 +336,24 @@ CREATE INDEX idx_manifest_chunks_document ON index_manifest_chunks (document_id)
 CREATE INDEX idx_manifest_chunks_manifest ON index_manifest_chunks (manifest_id);
 CREATE INDEX idx_manifest_chunks_user ON index_manifest_chunks (user_id);
 
+CREATE TABLE idempotency_records (
+	id UUID NOT NULL,
+	user_id UUID NOT NULL,
+	endpoint VARCHAR(100) NOT NULL,
+	idempotency_key VARCHAR(255) NOT NULL,
+	request_hash VARCHAR(64) NOT NULL,
+	status VARCHAR(20) NOT NULL,
+	response_status_code INTEGER,
+	response_body JSONB,
+	created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL,
+	updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL,
+	expires_at TIMESTAMP WITHOUT TIME ZONE NOT NULL,
+	PRIMARY KEY (id),
+	CONSTRAINT uq_idempotency_user_endpoint_key UNIQUE (user_id, endpoint, idempotency_key),
+	CONSTRAINT idempotency_records_status_check CHECK (status IN ('processing','completed')),
+	CONSTRAINT idempotency_records_response_status_check CHECK (response_status_code IS NULL OR (response_status_code >= 100 AND response_status_code < 600)),
+	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
+);
+CREATE INDEX idx_idempotency_expires_at ON idempotency_records (expires_at);
+CREATE INDEX idx_idempotency_user_endpoint ON idempotency_records (user_id, endpoint);
+

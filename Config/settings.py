@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     cleanup_max_retries: int = 10
     cleanup_retry_delay_seconds: int = 60
     cleanup_retry_max_delay_seconds: int = 3600
+    # Expired API idempotency rows are purged by the cleanup worker at most
+    # once per interval. Set to 0 to disable periodic bulk purging.
+    idempotency_purge_interval_seconds: int = 3600
 
     # Shared rate limiting. With no REDIS_URL the in-process store is used;
     # `auto` selects Redis as soon as a URL is configured. On Redis errors the

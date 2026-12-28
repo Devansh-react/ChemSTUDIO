@@ -493,15 +493,20 @@ def test_upload_quota_and_storage_quota_are_enforced(
 
     settings = get_settings()
     monkeypatch.setenv("CHEMSTUDIO_UPLOAD_DIRECTORY", str(tmp_path))
-    headers = {
-        **registered_user["headers"],
-        "X-Forwarded-For": "203.0.113.10",
-    }
+
+    # Create a documents:write key for quota testing
+    write_key = api_client.post(
+        "/auth/api-keys",
+        headers=registered_user["headers"],
+        json={"name": "doc-write", "scopes": ["documents:write"]},
+    )
+    assert write_key.status_code == 200, write_key.text
+    write_headers = {"X-API-Key": write_key.json()["api_key"]}
 
     monkeypatch.setattr(settings, "max_documents_per_user", 0)
     response = api_client.post(
         "/documents/upload",
-        headers=headers,
+        headers={**write_headers, "X-Forwarded-For": "203.0.113.10"},
         files={"file": ("paper.pdf", PDF_BYTES, "application/pdf")},
     )
     assert response.status_code == 429
@@ -511,7 +516,7 @@ def test_upload_quota_and_storage_quota_are_enforced(
     monkeypatch.setattr(settings, "max_user_storage_bytes", 1)
     response = api_client.post(
         "/documents/upload",
-        headers={**headers, "X-Forwarded-For": "203.0.113.11"},
+        headers={**write_headers, "X-Forwarded-For": "203.0.113.11"},
         files={"file": ("paper.pdf", PDF_BYTES, "application/pdf")},
     )
     assert response.status_code == 413
@@ -523,6 +528,15 @@ def test_upload_rate_limit_returns_429(
 ):
     import api.document_routes as document_routes
     from Config.settings import get_settings
+
+    # Create a documents:write key for rate limit testing
+    write_key = api_client.post(
+        "/auth/api-keys",
+        headers=registered_user["headers"],
+        json={"name": "doc-rate-limit", "scopes": ["documents:write"]},
+    )
+    assert write_key.status_code == 200, write_key.text
+    write_headers = {"X-API-Key": write_key.json()["api_key"]}
 
     def fake_pdf_upload(state, user_id=None, service=None):
         return {
@@ -541,19 +555,22 @@ def test_upload_rate_limit_returns_429(
     monkeypatch.setenv("CHEMSTUDIO_UPLOAD_DIRECTORY", str(tmp_path))
     monkeypatch.setattr(settings, "upload_rate_limit_per_minute", 1)
     monkeypatch.setattr(document_routes, "pdf_upload", fake_pdf_upload)
-    headers = {
-        **registered_user["headers"],
-        "X-Forwarded-For": "203.0.113.20",
+
+    # Use a dedicated client identity so the sliding window is isolated from
+    # other upload tests sharing the TestClient transport.
+    rate_limit_headers = {
+        **write_headers,
+        "X-Forwarded-For": "198.51.100.77",
     }
 
     first = api_client.post(
         "/documents/upload",
-        headers=headers,
+        headers=rate_limit_headers,
         files={"file": ("paper.pdf", PDF_BYTES, "application/pdf")},
     )
     second = api_client.post(
         "/documents/upload",
-        headers=headers,
+        headers=rate_limit_headers,
         files={"file": ("paper.pdf", PDF_BYTES, "application/pdf")},
     )
 
@@ -583,4 +600,6 @@ def test_legacy_pdf_context_is_disabled_by_default(
     )
 
     assert response.status_code == 403
-    assert "disabled" in response.json()["detail"].lower()
+    body = response.json()
+    assert "error" in body
+    assert "disabled" in body["error"]["message"].lower()
