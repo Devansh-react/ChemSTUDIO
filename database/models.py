@@ -572,6 +572,62 @@ class HumanReview(Base):
     )
 
 
+class IdempotencyRecord(Base):
+    """Durable 24-hour idempotency record for write API requests.
+
+    The unique constraint on ``(user_id, endpoint, idempotency_key)`` is the
+    cross-worker coordination point. Rows never store raw credentials or API
+    keys: only a hash of the canonical request payload and the completed
+    response status/body are retained for replay.
+    """
+
+    __tablename__ = "idempotency_records"
+
+    id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), primary_key=True, default=uuid4
+    )
+    user_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    endpoint: Mapped[str] = mapped_column(String(100), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="processing"
+    )
+    response_status_code: Mapped[Optional[int]]
+    response_body: Mapped[Optional[dict]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(
+        nullable=False, default=datetime.utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        nullable=False, default=datetime.utcnow
+    )
+    expires_at: Mapped[datetime] = mapped_column(nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "endpoint",
+            "idempotency_key",
+            name="uq_idempotency_user_endpoint_key",
+        ),
+        CheckConstraint(
+            "status IN ('processing','completed')",
+            name="idempotency_records_status_check",
+        ),
+        CheckConstraint(
+            "response_status_code IS NULL OR "
+            "(response_status_code >= 100 AND response_status_code < 600)",
+            name="idempotency_records_response_status_check",
+        ),
+        Index("idx_idempotency_expires_at", "expires_at"),
+        Index("idx_idempotency_user_endpoint", "user_id", "endpoint"),
+    )
+
+
 class AuditLog(Base):
     __tablename__ = "audit_logs"
 

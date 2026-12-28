@@ -101,6 +101,7 @@ _REQUIRED_TABLES = (
     "index_manifest_chunks",
     "cleanup_jobs",
     "audit_logs",
+    "idempotency_records",
 )
 
 

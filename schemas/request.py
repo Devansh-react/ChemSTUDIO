@@ -28,16 +28,20 @@ class PredictionRequest(BaseModel):
     pdf_context: List[str] = Field(
         default_factory=list,
         description=(
-            "Legacy server-side PDF paths. Prefer document_ids for uploads "
-            "made through /documents/upload."
+            "DEPRECATED compatibility input: legacy server-side PDF paths. "
+            "Disabled by default in production; clients must upload through "
+            "/documents/upload and send the returned db_document_id values in "
+            "document_ids instead."
         ),
     )
 
     document_ids: List[str] = Field(
         default_factory=list,
         description=(
-            "Database document IDs returned by /documents/upload. "
-            "The documents must belong to the authenticated user."
+            "Database document UUIDs (the db_document_id values returned by "
+            "/documents/upload). Documents must belong to the authenticated "
+            "user, be active, and have a completed indexed version. Requires "
+            "the documents:read API key scope."
         ),
     )
 

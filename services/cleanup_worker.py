@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any
 
 from Config.settings import get_settings
 from database.database import Database, get_database
+from database.service import DatabaseService
 from services.document_cleanup_service import DocumentCleanupService
 
 logger = logging.getLogger(__name__)
@@ -34,6 +36,7 @@ class CleanupWorker:
         batch_size: int | None = None,
         lease_seconds: int | None = None,
         health_stale_seconds: int | None = None,
+        idempotency_purge_interval_seconds: int | None = None,
     ) -> None:
         settings = get_settings()
         self.db = db or get_database()
@@ -49,6 +52,14 @@ class CleanupWorker:
             10,
             int(health_stale_seconds or settings.cleanup_worker_health_stale_seconds),
         )
+        configured_purge_interval = (
+            settings.idempotency_purge_interval_seconds
+            if idempotency_purge_interval_seconds is None
+            else idempotency_purge_interval_seconds
+        )
+        self.idempotency_purge_interval_seconds = max(
+            0, int(configured_purge_interval)
+        )
 
         self._task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
@@ -61,6 +72,8 @@ class CleanupWorker:
         self._processed = 0
         self._completed = 0
         self._failed = 0
+        self._last_idempotency_purge_at: float | None = None
+        self._idempotency_records_purged = 0
 
     @property
     def running(self) -> bool:
@@ -101,6 +114,7 @@ class CleanupWorker:
         self._last_poll_at = _utcnow_iso()
         try:
             results = await self.service.process_due_jobs(limit=self.batch_size)
+            await self._maybe_purge_expired_idempotency()
         except Exception as error:
             self._last_error = type(error).__name__
             logger.exception("cleanup_worker_batch_failed")
@@ -124,6 +138,24 @@ class CleanupWorker:
                 sum(1 for item in results if item.get("status") == "failed"),
             )
         return results
+
+    async def _maybe_purge_expired_idempotency(self) -> int:
+        """Delete expired idempotency rows at most once per configured interval."""
+        interval = self.idempotency_purge_interval_seconds
+        if interval <= 0:
+            return 0
+        now = time.monotonic()
+        if (
+            self._last_idempotency_purge_at is not None
+            and now - self._last_idempotency_purge_at < interval
+        ):
+            return 0
+        self._last_idempotency_purge_at = now
+        purged = await DatabaseService(self.db).purge_expired_idempotency_records()
+        self._idempotency_records_purged += purged
+        if purged:
+            logger.info("idempotency_records_purged count=%s", purged)
+        return purged
 
     async def _loop(self) -> None:
         while not self._stop_event.is_set():
@@ -186,6 +218,7 @@ class CleanupWorker:
             "processed": self._processed,
             "completed": self._completed,
             "failed": self._failed,
+            "idempotency_records_purged": self._idempotency_records_purged,
             "poll_seconds": self.poll_seconds,
             "batch_size": self.batch_size,
             "lease_seconds": self.lease_seconds,

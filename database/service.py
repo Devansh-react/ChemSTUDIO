@@ -1,16 +1,29 @@
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from uuid import UUID
-from typing import Optional, List
-from sqlalchemy import case, func, select, text, update
+from typing import Any, Optional, List
+from sqlalchemy import case, delete, func, select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.models import (
     User, ApiKey, Document, DocumentChunk,
     WorkflowRun, WorkflowStep, Prediction, HumanReview, WorkflowRunDocument,
-    CleanupJob, AuditLog,
+    CleanupJob, AuditLog, IdempotencyRecord,
 )
 from database.database import Database
+
+
+IDEMPOTENCY_RETENTION_HOURS = 24
+
+
+@dataclass(frozen=True)
+class IdempotencyAcquisition:
+    """Outcome of an atomic idempotency-key acquisition attempt."""
+
+    state: str  # acquired | replay | mismatch | in_progress
+    record: Optional[IdempotencyRecord] = None
 
 
 class DatabaseService:
@@ -71,7 +84,10 @@ class DatabaseService:
                 key_prefix=key_prefix,
                 key_hash=key_hash,
                 name=name,
-                scopes=scopes or ["predict"],
+                # Preserve an explicit empty scope list. Only an omitted
+                # (None) value defaults to the least-privilege predict scope;
+                # empty scopes must never inherit elevated access.
+                scopes=list(scopes) if scopes is not None else ["predict"],
                 expires_at=expires_at
             )
             session.add(api_key)
@@ -839,6 +855,19 @@ class DatabaseService:
             )
             return result.scalar_one_or_none()
 
+    async def get_prediction_for_user(
+        self, prediction_id: UUID, user_id: UUID
+    ) -> Optional[Prediction]:
+        """Get a prediction only when its workflow run belongs to the user."""
+        async with self.db.session() as session:
+            result = await session.execute(
+                select(Prediction)
+                .join(WorkflowRun, WorkflowRun.id == Prediction.workflow_run_id)
+                .where(Prediction.id == prediction_id)
+                .where(WorkflowRun.user_id == user_id)
+            )
+            return result.scalar_one_or_none()
+
     async def get_predictions_for_run(
         self, run_id: UUID
     ) -> List[Prediction]:
@@ -850,6 +879,180 @@ class DatabaseService:
                 .order_by(Prediction.attempt_no.asc(), Prediction.created_at.asc())
             )
             return list(result.scalars().all())
+
+    async def list_predictions_for_user(
+        self,
+        user_id: UUID,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[List[Prediction], int]:
+        """Return a user-scoped page of predictions and the total count."""
+        async with self.db.session() as session:
+            total = await session.scalar(
+                select(func.count(Prediction.id))
+                .join(WorkflowRun, WorkflowRun.id == Prediction.workflow_run_id)
+                .where(WorkflowRun.user_id == user_id)
+            )
+            result = await session.execute(
+                select(Prediction)
+                .join(WorkflowRun, WorkflowRun.id == Prediction.workflow_run_id)
+                .where(WorkflowRun.user_id == user_id)
+                .order_by(
+                    Prediction.created_at.desc(),
+                    Prediction.id.desc(),
+                )
+                .limit(limit)
+                .offset(offset)
+            )
+            return list(result.scalars().all()), int(total or 0)
+
+    # ============ IDEMPOTENCY ============
+    async def acquire_idempotency_record(
+        self,
+        *,
+        user_id: UUID,
+        endpoint: str,
+        idempotency_key: str,
+        request_hash: str,
+        retention_hours: int = IDEMPOTENCY_RETENTION_HOURS,
+    ) -> IdempotencyAcquisition:
+        """Atomically acquire an idempotency key or classify an existing row.
+
+        PostgreSQL's unique constraint plus ``INSERT ... ON CONFLICT DO
+        NOTHING`` make acquisition atomic across workers. Existing rows are
+        read with ``SELECT ... FOR UPDATE`` so completion and expiry reclamation
+        serialize with concurrent retries.
+        """
+        now = datetime.utcnow()
+        expires_at = now + timedelta(hours=retention_hours)
+
+        for _ in range(3):
+            async with self.db.session() as session:
+                inserted_id = (
+                    await session.execute(
+                        pg_insert(IdempotencyRecord)
+                        .values(
+                            user_id=user_id,
+                            endpoint=endpoint,
+                            idempotency_key=idempotency_key,
+                            request_hash=request_hash,
+                            status="processing",
+                            created_at=now,
+                            updated_at=now,
+                            expires_at=expires_at,
+                        )
+                        .on_conflict_do_nothing(
+                            constraint="uq_idempotency_user_endpoint_key"
+                        )
+                        .returning(IdempotencyRecord.id)
+                    )
+                ).scalar_one_or_none()
+                if inserted_id is not None:
+                    return IdempotencyAcquisition(state="acquired")
+
+                record = (
+                    await session.execute(
+                        select(IdempotencyRecord)
+                        .where(IdempotencyRecord.user_id == user_id)
+                        .where(IdempotencyRecord.endpoint == endpoint)
+                        .where(
+                            IdempotencyRecord.idempotency_key == idempotency_key
+                        )
+                        .with_for_update()
+                    )
+                ).scalar_one_or_none()
+                if record is None:
+                    # The conflicting row was purged between INSERT and
+                    # SELECT; retry the atomic acquisition.
+                    continue
+
+                if record.expires_at <= now:
+                    record.request_hash = request_hash
+                    record.status = "processing"
+                    record.response_status_code = None
+                    record.response_body = None
+                    record.created_at = now
+                    record.updated_at = now
+                    record.expires_at = expires_at
+                    return IdempotencyAcquisition(state="acquired")
+
+                if record.request_hash != request_hash:
+                    return IdempotencyAcquisition(
+                        state="mismatch", record=record
+                    )
+                if record.status == "completed":
+                    return IdempotencyAcquisition(
+                        state="replay", record=record
+                    )
+                return IdempotencyAcquisition(state="in_progress", record=record)
+
+        # Extremely unlikely repeated purge race; report in-progress safely.
+        return IdempotencyAcquisition(state="in_progress")
+
+    async def complete_idempotency_record(
+        self,
+        *,
+        user_id: UUID,
+        endpoint: str,
+        idempotency_key: str,
+        request_hash: str,
+        response_status_code: int,
+        response_body: dict[str, Any],
+        retention_hours: int = IDEMPOTENCY_RETENTION_HOURS,
+    ) -> bool:
+        """Store a completed response for replay; only the owner can complete."""
+        now = datetime.utcnow()
+        async with self.db.session() as session:
+            result = await session.execute(
+                update(IdempotencyRecord)
+                .where(IdempotencyRecord.user_id == user_id)
+                .where(IdempotencyRecord.endpoint == endpoint)
+                .where(IdempotencyRecord.idempotency_key == idempotency_key)
+                .where(IdempotencyRecord.request_hash == request_hash)
+                .where(IdempotencyRecord.status == "processing")
+                .values(
+                    status="completed",
+                    response_status_code=response_status_code,
+                    response_body=response_body,
+                    updated_at=now,
+                    expires_at=now + timedelta(hours=retention_hours),
+                )
+            )
+            return bool(result.rowcount)
+
+    async def release_idempotency_record(
+        self,
+        *,
+        user_id: UUID,
+        endpoint: str,
+        idempotency_key: str,
+        request_hash: str,
+    ) -> bool:
+        """Delete only this request's unfinished processing reservation."""
+        async with self.db.session() as session:
+            result = await session.execute(
+                delete(IdempotencyRecord)
+                .where(IdempotencyRecord.user_id == user_id)
+                .where(IdempotencyRecord.endpoint == endpoint)
+                .where(IdempotencyRecord.idempotency_key == idempotency_key)
+                .where(IdempotencyRecord.request_hash == request_hash)
+                .where(IdempotencyRecord.status == "processing")
+            )
+            return bool(result.rowcount)
+
+    async def purge_expired_idempotency_records(
+        self, now: Optional[datetime] = None
+    ) -> int:
+        """Delete expired records; safe to run from a scheduled maintenance job."""
+        cutoff = now or datetime.utcnow()
+        async with self.db.session() as session:
+            result = await session.execute(
+                delete(IdempotencyRecord).where(
+                    IdempotencyRecord.expires_at <= cutoff
+                )
+            )
+            return int(result.rowcount or 0)
 
     async def get_latest_prediction_for_run(
         self, run_id: UUID

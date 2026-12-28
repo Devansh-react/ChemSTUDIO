@@ -93,6 +93,21 @@ def _request_from_record(record: dict) -> dict:
 
 
 @pytest.fixture
+def review_headers(api_client, registered_user):
+    """Create a key with the review scopes needed for history/feedback routes."""
+    created = api_client.post(
+        "/auth/api-keys",
+        headers=registered_user["headers"],
+        json={
+            "name": "Live workflow review key",
+            "scopes": ["predict", "reviews:read", "reviews:write"],
+        },
+    )
+    assert created.status_code == 200, created.text
+    return {"X-API-Key": created.json()["api_key"]}
+
+
+@pytest.fixture
 def live_api_env(monkeypatch: pytest.MonkeyPatch, test_database_url: str):
     # Point route-internal Database() at the test DB.
     monkeypatch.setattr(routes, "Database", lambda: Database(test_database_url))
@@ -146,6 +161,7 @@ def _fetch_db_state(test_engine, run_id: str, user_id: str):
 def test_live_verified_workflow_api_db_feedback(
     api_client,
     registered_user,
+    review_headers,
     live_api_env,
     test_engine,
 ):
@@ -155,7 +171,7 @@ def test_live_verified_workflow_api_db_feedback(
     started = time.perf_counter()
     response = api_client.post(
         "/predict",
-        headers=registered_user["headers"],
+        headers=review_headers,
         json=_request_from_record(record),
     )
     elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
@@ -265,7 +281,7 @@ def test_live_verified_workflow_api_db_feedback(
     assert final.validation_results["product_validation"] is True
 
     listed = api_client.get(
-        f"/predictions/{run_id}", headers=registered_user["headers"]
+        f"/predictions/{run_id}", headers=review_headers
     )
     assert listed.status_code == 200, listed.text
     listed_body = listed.json()
@@ -279,14 +295,29 @@ def test_live_verified_workflow_api_db_feedback(
 
     single = api_client.get(
         f"/predictions/{run_id}/{final.id}",
-        headers=registered_user["headers"],
+        headers=review_headers,
     )
     assert single.status_code == 200, single.text
-    assert single.json() == listed_body[-1]
+    detail = single.json()
+    # The detail endpoint extends the summary contract with audit metadata.
+    for key in (
+        "id",
+        "workflow_run_id",
+        "attempt_no",
+        "prediction",
+        "confidence",
+        "prediction_mechanism",
+        "verification_status",
+        "model_name",
+        "model_version",
+        "created_at",
+    ):
+        assert detail[key] == listed_body[-1][key]
+    assert detail["prediction_metadata"]["finalized"] is True
 
     feedback = api_client.post(
         "/feedback",
-        headers=registered_user["headers"],
+        headers=review_headers,
         json={
             "run_id": run_id,
             "prediction_id": str(final.id),
@@ -308,7 +339,7 @@ def test_live_verified_workflow_api_db_feedback(
     assert review["payload_snapshot"]["mechanism_inference"]["inference_only"] is True
 
     listed_feedback = api_client.get(
-        f"/feedback/{run_id}", headers=registered_user["headers"]
+        f"/feedback/{run_id}", headers=review_headers
     )
     assert listed_feedback.status_code == 200
     assert [item["id"] for item in listed_feedback.json()] == [review["id"]]
@@ -322,6 +353,7 @@ def test_live_verified_workflow_api_db_feedback(
 def test_live_unverified_ranked_fallback_is_persisted_honestly(
     api_client,
     registered_user,
+    review_headers,
     live_api_env,
     test_engine,
     monkeypatch,
@@ -341,7 +373,7 @@ def test_live_unverified_ranked_fallback_is_persisted_honestly(
     record = _golden_record("RXN_006")
     response = api_client.post(
         "/predict",
-        headers=registered_user["headers"],
+        headers=review_headers,
         json=_request_from_record(record),
     )
     assert response.status_code == 200, response.text
@@ -380,7 +412,7 @@ def test_live_unverified_ranked_fallback_is_persisted_honestly(
     assert final.validation_results["product_validation"] is False
 
     listed = api_client.get(
-        f"/predictions/{run_id}", headers=registered_user["headers"]
+        f"/predictions/{run_id}", headers=review_headers
     )
     assert listed.status_code == 200
     assert listed.json()[-1]["verification_status"] == "unverified"
@@ -389,7 +421,7 @@ def test_live_unverified_ranked_fallback_is_persisted_honestly(
     # User can reject an unverified fallback prediction; feedback is stored.
     feedback = api_client.post(
         "/feedback",
-        headers=registered_user["headers"],
+        headers=review_headers,
         json={
             "run_id": run_id,
             "prediction_id": str(final.id),

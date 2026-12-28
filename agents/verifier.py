@@ -370,16 +370,18 @@ def _legacy_selected_candidate_summary(
 @dataclass
 class ValidationResults:
     smiles_validation: bool = False
-    retrieved_context_validation: bool = False
-    mechanism_validation: bool = False
+    # ``None`` means the check is advisory / not applicable because the client
+    # did not supply a mechanism. It is never reported as a failure.
+    retrieved_context_validation: bool | None = None
+    mechanism_validation: bool | None = None
 
 
 def verifier_agent(state: State):
 
     validation = ValidationResults()
 
-    context_score = 0.0
-    mechanism_score = 0.0
+    context_score: float | None = None
+    mechanism_score: float | None = None
 
     warnings = list(state.get("warnings", []))
 
@@ -661,10 +663,11 @@ def verifier_agent(state: State):
     # ==========================
     output = final_prediction
 
-    prediction_mechanism = (
-        state.get("mechanism")
-        or ""
+    raw_mechanism = state.get("mechanism")
+    mechanism_supplied = (
+        isinstance(raw_mechanism, str) and bool(raw_mechanism.strip())
     )
+    prediction_mechanism = raw_mechanism if mechanism_supplied else ""
 
     retrieved_context = state.get(
         "retrieved_context",
@@ -673,29 +676,48 @@ def verifier_agent(state: State):
 
     confidence = state.get("confidence")
 
-    raw_score = (
-        verify_prediction_with_context(
-            prediction_mechanism,
-            retrieved_context,
-            confidence
+    context_validation_status = "not_applicable"
+    context_validation_advisory: str | None = (
+        None
+        if mechanism_supplied
+        else (
+            "Mechanism was not supplied; retrieved-context validation is "
+            "advisory and was not run."
         )
     )
-
-    if isinstance(
-        raw_score,
-        (float, int)
-    ):
-        context_score = float(
-            raw_score
+    if mechanism_supplied:
+        raw_score = (
+            verify_prediction_with_context(
+                prediction_mechanism,
+                retrieved_context,
+                confidence
+            )
         )
-
-    validation.retrieved_context_validation = (
-        context_score >= 0.25
-    )
+        context_value = 0.0
+        if isinstance(
+            raw_score,
+            (float, int)
+        ):
+            context_value = float(
+                raw_score
+            )
+        context_score = context_value
+        validation.retrieved_context_validation = (
+            context_value >= 0.25
+        )
+        context_validation_status = (
+            "passed"
+            if validation.retrieved_context_validation
+            else "failed"
+        )
 
     # ==========================
     # Mechanism Validation
     # ==========================
+    # Mechanism input is optional and advisory. When absent, no default
+    # mechanism is invented and validate_mechanism is not called with an
+    # empty string. The check is reported as not applicable instead of a
+    # verification failure.
     reactant = (
         state.get(
             "canonical_smiles"
@@ -711,27 +733,42 @@ def verifier_agent(state: State):
         {}
     )
 
-    raw_mechanism_score = (
-        validate_mechanism(
-            reactant,
-            conditions,
-            prediction_mechanism,
-            output,
-            retrieved_context
+    mechanism_validation_status = "not_applicable"
+    mechanism_validation_advisory: str | None = (
+        None
+        if mechanism_supplied
+        else (
+            "Mechanism was not supplied; mechanism validation is advisory "
+            "and was not run."
         )
     )
-
-    if isinstance(
-        raw_mechanism_score,
-        (float, int)
-    ):
-        mechanism_score = float(
-            raw_mechanism_score
+    if mechanism_supplied:
+        raw_mechanism_score = (
+            validate_mechanism(
+                reactant,
+                conditions,
+                prediction_mechanism,
+                output,
+                retrieved_context
+            )
         )
-
-    validation.mechanism_validation = (
-        mechanism_score >= 0.50
-    )
+        mechanism_value = 0.0
+        if isinstance(
+            raw_mechanism_score,
+            (float, int)
+        ):
+            mechanism_value = float(
+                raw_mechanism_score
+            )
+        mechanism_score = mechanism_value
+        validation.mechanism_validation = (
+            mechanism_value >= 0.50
+        )
+        mechanism_validation_status = (
+            "passed"
+            if validation.mechanism_validation
+            else "failed"
+        )
 
     product_validation = bool(
         verification_status == "verified"
@@ -817,6 +854,10 @@ def verifier_agent(state: State):
         "ranking_metadata_present": ranking_present,
         "ranking_version": selection_metadata["ranking_version"],
         "ranking_method": selection_metadata["ranking_method"],
+        "mechanism_validation_status": mechanism_validation_status,
+        "mechanism_validation_advisory": mechanism_validation_advisory,
+        "retrieved_context_validation_status": context_validation_status,
+        "retrieved_context_validation_advisory": context_validation_advisory,
     }
 
     # ==========================

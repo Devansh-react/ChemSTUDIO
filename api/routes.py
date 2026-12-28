@@ -1,21 +1,29 @@
+import hashlib
+import json
+import logging
 import os
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from Config.settings import get_settings
 
 from agents.supervisor import SupervisorAgent
+from api.errors import APIError
 from graph.state import create_prediction_state
 from schemas.request import FeedbackCreate, PredictionRequest
 from schemas.response import (
     FeedbackResponse,
+    PredictionDetail,
+    PredictionListResponse,
     PredictionResponse,
     PredictionSummary,
 )
 from services.pdf_inestion_services import pdf_upload
+from tools.chemistry.RDKit_tool import validate_smiles
 
 from database.models import ApiKey, HumanReview, Prediction, User
 from database.service import DatabaseService
@@ -36,6 +44,78 @@ from middleware.rate_limit import (
 
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+IDEMPOTENCY_ENDPOINT = "POST /predict"
+IDEMPOTENCY_REPLAYED_HEADER = "Idempotency-Replayed"
+_MAX_IDEMPOTENCY_KEY_LENGTH = 255
+
+
+def _request_idempotency_key(http_request: Request) -> str | None:
+    """Return a validated Idempotency-Key header value, or None if absent."""
+    raw_value = http_request.headers.get("Idempotency-Key")
+    if raw_value is None:
+        return None
+    key = raw_value.strip()
+    if not key:
+        raise APIError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="invalid_idempotency_key",
+            message="Idempotency-Key header must not be empty.",
+        )
+    if len(key) > _MAX_IDEMPOTENCY_KEY_LENGTH:
+        raise APIError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="invalid_idempotency_key",
+            message=(
+                "Idempotency-Key header must be at most "
+                f"{_MAX_IDEMPOTENCY_KEY_LENGTH} characters."
+            ),
+        )
+    return key
+
+
+def _prediction_request_hash(request: PredictionRequest) -> str:
+    """Hash the canonical JSON payload; the raw body and credentials are not stored."""
+    canonical = json.dumps(
+        request.model_dump(mode="json"),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _prediction_summary(prediction: Prediction) -> PredictionSummary:
+    return PredictionSummary(
+        id=str(prediction.id),
+        workflow_run_id=str(prediction.workflow_run_id),
+        attempt_no=prediction.attempt_no,
+        prediction=prediction.prediction,
+        confidence=prediction.confidence,
+        prediction_mechanism=prediction.prediction_mechanism,
+        verification_status=(
+            (prediction.prediction_metadata or {}).get("verification_status")
+        ),
+        model_name=prediction.model_name,
+        model_version=prediction.model_version,
+        created_at=prediction.created_at.isoformat(),
+    )
+
+
+def _prediction_detail(prediction: Prediction) -> PredictionDetail:
+    return PredictionDetail(
+        **_prediction_summary(prediction).model_dump(),
+        prediction_metadata=dict(prediction.prediction_metadata or {}),
+        validation_results=dict(prediction.validation_results or {}),
+        validation_score=prediction.validation_score,
+        warnings=list(prediction.warnings or []),
+        completed_at=(
+            prediction.completed_at.isoformat()
+            if prediction.completed_at is not None
+            else None
+        ),
+    )
 
 
 async def _resolve_document_ids(
@@ -203,98 +283,215 @@ async def predict(
                 detail="API key missing required scope: 'documents:read'",
             )
 
-    state = create_prediction_state(
-        smiles=request.reactants,
-        conditions=request.conditions,
-        mechanism=request.mechanism,
-        uploaded_docs=request.pdf_context,
+    idempotency_key = _request_idempotency_key(http_request)
+    request_hash = (
+        _prediction_request_hash(request)
+        if idempotency_key is not None
+        else None
     )
-    state["user_id"] = str(user.id)
-    state["retrieval_document_ids"] = []
 
-    # Skip human review for API calls (non-interactive)
-    state["skip_human_review"] = True
-
-    # Initialize DB service for supervisor and document ownership checks.
+    # Initialize DB service for idempotency, supervisor, and document checks.
     db = Database()
     db.initialize()
     db_service = DatabaseService(db)
+    idempotency_reserved = False
 
     try:
-        # Resolve already-ingested documents supplied by database UUID.
-        document_checksums: list[str] = []
-        retrieval_document_ids: list[str] = []
-        document_ingestion_results: list[dict] = []
-        if request.document_ids:
-            (
-                document_checksums,
-                retrieval_document_ids,
-                document_ingestion_results,
-            ) = await _resolve_document_ids(
-                db_service, user.id, request.document_ids
+        if idempotency_key is not None and request_hash is not None:
+            acquisition = await db_service.acquire_idempotency_record(
+                user_id=user.id,
+                endpoint=IDEMPOTENCY_ENDPOINT,
+                idempotency_key=idempotency_key,
+                request_hash=request_hash,
             )
-            state["document_ids"] = document_checksums
-            state["retrieval_document_ids"] = retrieval_document_ids
-            state["pdf_ingested"] = bool(retrieval_document_ids)
-            state["external_doc_available"] = bool(retrieval_document_ids)
-            state["ingestion_results"] = document_ingestion_results
-
-        # Create supervisor with DB persistence
-        supervisor = SupervisorAgent(db_service=db_service, user_id=user.id)
-
-        # Run legacy path-based PDF ingestion only when explicitly enabled.
-        if request.pdf_context:
-            ingestion_update = await run_in_threadpool(
-                pdf_upload, state, str(user.id), db_service
-            )
-            state.update(ingestion_update)
-            combined_checksums = list(
-                dict.fromkeys(
-                    [
-                        *document_checksums,
-                        *(ingestion_update.get("document_ids") or []),
-                    ]
+            if acquisition.state == "replay":
+                record = acquisition.record
+                if (
+                    record is None
+                    or record.response_status_code is None
+                    or record.response_body is None
+                ):
+                    raise APIError(
+                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        code="internal_error",
+                        message="Stored idempotent response is unavailable.",
+                    )
+                return JSONResponse(
+                    status_code=int(record.response_status_code),
+                    content=record.response_body,
+                    headers={IDEMPOTENCY_REPLAYED_HEADER: "true"},
                 )
-            )
-            combined_db_ids = list(
-                dict.fromkeys(
-                    [
-                        *retrieval_document_ids,
-                        *(ingestion_update.get("db_document_ids") or []),
-                    ]
+            if acquisition.state == "mismatch":
+                raise APIError(
+                    status_code=status.HTTP_409_CONFLICT,
+                    code="idempotency_key_conflict",
+                    message=(
+                        "Idempotency-Key was already used with a different "
+                        "request payload."
+                    ),
                 )
-            )
-            state["document_ids"] = combined_checksums
-            state["retrieval_document_ids"] = combined_db_ids
-            state["pdf_ingested"] = bool(combined_db_ids)
-            state["external_doc_available"] = bool(combined_db_ids)
-            state["ingestion_results"] = [
-                *document_ingestion_results,
-                *(ingestion_update.get("ingestion_results") or []),
-            ]
+            if acquisition.state == "in_progress":
+                raise APIError(
+                    status_code=status.HTTP_409_CONFLICT,
+                    code="idempotency_request_in_progress",
+                    message=(
+                        "A request with this Idempotency-Key is currently "
+                        "being processed."
+                    ),
+                )
+            idempotency_reserved = acquisition.state == "acquired"
 
-        await db_service.add_audit_log(
-            user_id=user.id,
-            action="retrieval_requested",
-            resource_type="document",
-            details={
-                "document_count": len(state.get("retrieval_document_ids") or []),
-                "legacy_pdf_context": bool(request.pdf_context),
-            },
-            ip_address=client_ip(http_request),
-            user_agent=http_request.headers.get("user-agent"),
+        state = create_prediction_state(
+            smiles=request.reactants,
+            conditions=request.conditions,
+            mechanism=request.mechanism,
+            uploaded_docs=request.pdf_context,
         )
+        state["user_id"] = str(user.id)
+        state["retrieval_document_ids"] = []
 
-        # Bound concurrent prediction workflows per worker.
-        async with get_prediction_limiter():
-            result = await run_in_threadpool(supervisor.run, state)
+        # Skip human review for API calls (non-interactive)
+        state["skip_human_review"] = True
+
+        supervisor = None
+        try:
+            # Resolve already-ingested documents supplied by database UUID.
+            document_checksums: list[str] = []
+            retrieval_document_ids: list[str] = []
+            document_ingestion_results: list[dict] = []
+            if request.document_ids:
+                (
+                    document_checksums,
+                    retrieval_document_ids,
+                    document_ingestion_results,
+                ) = await _resolve_document_ids(
+                    db_service, user.id, request.document_ids
+                )
+                state["document_ids"] = document_checksums
+                state["retrieval_document_ids"] = retrieval_document_ids
+                state["pdf_ingested"] = bool(retrieval_document_ids)
+                state["external_doc_available"] = bool(retrieval_document_ids)
+                state["ingestion_results"] = document_ingestion_results
+
+            # Create supervisor with DB persistence
+            supervisor = SupervisorAgent(
+                db_service=db_service, user_id=user.id
+            )
+
+            # Run legacy path-based PDF ingestion only when explicitly enabled.
+            if request.pdf_context:
+                ingestion_update = await run_in_threadpool(
+                    pdf_upload, state, str(user.id), db_service
+                )
+                state.update(ingestion_update)
+                combined_checksums = list(
+                    dict.fromkeys(
+                        [
+                            *document_checksums,
+                            *(ingestion_update.get("document_ids") or []),
+                        ]
+                    )
+                )
+                combined_db_ids = list(
+                    dict.fromkeys(
+                        [
+                            *retrieval_document_ids,
+                            *(ingestion_update.get("db_document_ids") or []),
+                        ]
+                    )
+                )
+                state["document_ids"] = combined_checksums
+                state["retrieval_document_ids"] = combined_db_ids
+                state["pdf_ingested"] = bool(combined_db_ids)
+                state["external_doc_available"] = bool(combined_db_ids)
+                state["ingestion_results"] = [
+                    *document_ingestion_results,
+                    *(ingestion_update.get("ingestion_results") or []),
+                ]
+
+            await db_service.add_audit_log(
+                user_id=user.id,
+                action="retrieval_requested",
+                resource_type="document",
+                details={
+                    "document_count": len(
+                        state.get("retrieval_document_ids") or []
+                    ),
+                    "legacy_pdf_context": bool(request.pdf_context),
+                },
+                ip_address=client_ip(http_request),
+                user_agent=http_request.headers.get("user-agent"),
+            )
+
+            # Bound concurrent prediction workflows per worker.
+            async with get_prediction_limiter():
+                result = await run_in_threadpool(supervisor.run, state)
+        except BaseException:
+            if (
+                supervisor is not None
+                and supervisor.workflow_run_id is not None
+            ):
+                http_request.state.workflow_run_id = str(
+                    supervisor.workflow_run_id
+                )
+            raise
+
+        result = dict(result)
+        if supervisor.workflow_run_id is not None:
+            result["workflow_run_id"] = str(supervisor.workflow_run_id)
+            http_request.state.workflow_run_id = str(
+                supervisor.workflow_run_id
+            )
+
+        response_model = _build_prediction_response(result)
+        response_body = response_model.model_dump(mode="json")
+        if (
+            idempotency_reserved
+            and idempotency_key is not None
+            and request_hash is not None
+        ):
+            if response_model.success:
+                await db_service.complete_idempotency_record(
+                    user_id=user.id,
+                    endpoint=IDEMPOTENCY_ENDPOINT,
+                    idempotency_key=idempotency_key,
+                    request_hash=request_hash,
+                    response_status_code=status.HTTP_200_OK,
+                    response_body=response_body,
+                )
+            else:
+                # Do not cache failed predictions for 24 hours: release the
+                # reservation so the client can retry the same key, e.g.
+                # after a model timeout or an aborted workflow.
+                await db_service.release_idempotency_record(
+                    user_id=user.id,
+                    endpoint=IDEMPOTENCY_ENDPOINT,
+                    idempotency_key=idempotency_key,
+                    request_hash=request_hash,
+                )
+            idempotency_reserved = False
+        return JSONResponse(
+            status_code=status.HTTP_200_OK,
+            content=response_body,
+        )
+    except BaseException:
+        if (
+            idempotency_reserved
+            and idempotency_key is not None
+            and request_hash is not None
+        ):
+            try:
+                await db_service.release_idempotency_record(
+                    user_id=user.id,
+                    endpoint=IDEMPOTENCY_ENDPOINT,
+                    idempotency_key=idempotency_key,
+                    request_hash=request_hash,
+                )
+            except BaseException:
+                logger.exception("failed to release idempotency reservation")
+        raise
     finally:
         await db.close()
-
-    result = dict(result)
-    if supervisor.workflow_run_id is not None:
-        result["workflow_run_id"] = str(supervisor.workflow_run_id)
-    return _build_prediction_response(result)
 
 
 def _build_prediction_response(result: dict) -> PredictionResponse:
@@ -381,16 +578,12 @@ async def create_feedback(
     try:
         # Verify the workflow run exists and belongs to the user.
         run = await db_service.get_workflow_run(run_id)
-        if run is None:
+        if run is None or run.user_id != user.id:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Workflow run not found.",
             )
-        if run.user_id != user.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Workflow run does not belong to the authenticated user.",
-            )
+        http_request.state.workflow_run_id = str(run_id)
 
         # Map client decision to DB decision constraint.
         decision_map = {
@@ -419,15 +612,10 @@ async def create_feedback(
                     detail="Invalid prediction ID.",
                 ) from error
             prediction = await db_service.get_prediction(prediction_id)
-            if prediction is None:
+            if prediction is None or prediction.workflow_run_id != run_id:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Prediction not found.",
-                )
-            if prediction.workflow_run_id != run_id:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Prediction does not belong to this workflow run.",
                 )
 
         # Build payload snapshot from the referenced prediction (or the latest
@@ -455,16 +643,57 @@ async def create_feedback(
                 ),
             }
 
-        # Build edited_fields, ensuring corrected product is captured.
+        # Build edited_fields, ensuring corrected product is captured and
+        # validated/canonicalized with RDKit before persistence. No retraining.
         edited_fields = dict(request.edited_fields or {})
-        if request.decision == "correct" and "prediction" not in edited_fields:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=(
-                    "'correct' decision requires a corrected product in "
-                    "edited_fields (e.g. {\"prediction\": \"CC=O\"})."
-                ),
-            )
+        if request.decision == "correct":
+            if "prediction" not in edited_fields:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        "'correct' decision requires a corrected product in "
+                        "edited_fields (e.g. {\"prediction\": \"CC=O\"})."
+                    ),
+                )
+            corrected_smiles = edited_fields.get("prediction")
+            if not isinstance(corrected_smiles, str):
+                raise APIError(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    code="invalid_smiles",
+                    message=(
+                        "Corrected prediction must be a valid SMILES string."
+                    ),
+                    details={
+                        "field": "edited_fields.prediction",
+                        "errors": ["Corrected prediction must be a string."],
+                    },
+                )
+            try:
+                smiles_validation = validate_smiles(corrected_smiles)
+            except Exception:
+                logger.exception("feedback_smiles_validation_failed")
+                smiles_validation = {
+                    "is_valid": False,
+                    "canonical_smiles": None,
+                    "errors": ["Invalid SMILES syntax."],
+                }
+            canonical_smiles = smiles_validation.get("canonical_smiles")
+            if not smiles_validation.get("is_valid") or not canonical_smiles:
+                raise APIError(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    code="invalid_smiles",
+                    message=(
+                        "Corrected prediction must be a valid SMILES string."
+                    ),
+                    details={
+                        "field": "edited_fields.prediction",
+                        "errors": list(
+                            smiles_validation.get("errors")
+                            or ["Invalid SMILES syntax."]
+                        ),
+                    },
+                )
+            edited_fields["prediction"] = canonical_smiles
 
         review = await db_service.create_human_review(
             run_id=run_id,
@@ -522,6 +751,7 @@ async def create_feedback(
 )
 async def list_feedback_for_run(
     run_id: str,
+    http_request: Request,
     user: User = Depends(get_current_user),
 ):
     """List all human reviews / feedback for a workflow run."""
@@ -538,16 +768,12 @@ async def list_feedback_for_run(
     db_service = DatabaseService(db)
     try:
         run = await db_service.get_workflow_run(run_uuid)
-        if run is None:
+        if run is None or run.user_id != user.id:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Workflow run not found.",
             )
-        if run.user_id != user.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Workflow run does not belong to the authenticated user.",
-            )
+        http_request.state.workflow_run_id = str(run_uuid)
 
         reviews = await db_service.get_human_reviews_for_run(run_uuid)
         return [
@@ -573,6 +799,35 @@ async def list_feedback_for_run(
 
 
 @router.get(
+    "/predictions",
+    response_model=PredictionListResponse,
+    tags=["Predictions"],
+    dependencies=[Depends(require_reviews_read_scope)],
+)
+async def list_predictions(
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    user: User = Depends(get_current_user),
+):
+    """List the authenticated user's stored predictions (newest first)."""
+    db = Database()
+    db.initialize()
+    db_service = DatabaseService(db)
+    try:
+        predictions, total = await db_service.list_predictions_for_user(
+            user.id, limit=limit, offset=offset
+        )
+        return PredictionListResponse(
+            items=[_prediction_summary(p) for p in predictions],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
+    finally:
+        await db.close()
+
+
+@router.get(
     "/predictions/{run_id}",
     response_model=list[PredictionSummary],
     tags=["Predictions"],
@@ -580,6 +835,7 @@ async def list_feedback_for_run(
 )
 async def list_predictions_for_run(
     run_id: str,
+    http_request: Request,
     user: User = Depends(get_current_user),
 ):
     """List all stored predictions (attempts) for a workflow run."""
@@ -596,51 +852,32 @@ async def list_predictions_for_run(
     db_service = DatabaseService(db)
     try:
         run = await db_service.get_workflow_run(run_uuid)
-        if run is None:
+        if run is None or run.user_id != user.id:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Workflow run not found.",
             )
-        if run.user_id != user.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Workflow run does not belong to the authenticated user.",
-            )
+        http_request.state.workflow_run_id = str(run_uuid)
 
         predictions = await db_service.get_predictions_for_run(run_uuid)
-        return [
-            PredictionSummary(
-                id=str(p.id),
-                workflow_run_id=str(p.workflow_run_id),
-                attempt_no=p.attempt_no,
-                prediction=p.prediction,
-                confidence=p.confidence,
-                prediction_mechanism=p.prediction_mechanism,
-                verification_status=(
-                    (p.prediction_metadata or {}).get("verification_status")
-                ),
-                model_name=p.model_name,
-                model_version=p.model_version,
-                created_at=p.created_at.isoformat(),
-            )
-            for p in predictions
-        ]
+        return [_prediction_summary(p) for p in predictions]
     finally:
         await db.close()
 
 
 @router.get(
     "/predictions/{run_id}/{prediction_id}",
-    response_model=PredictionSummary,
+    response_model=PredictionDetail,
     tags=["Predictions"],
     dependencies=[Depends(require_reviews_read_scope)],
 )
 async def get_prediction(
     run_id: str,
     prediction_id: str,
+    http_request: Request,
     user: User = Depends(get_current_user),
 ):
-    """Get a single stored prediction by ID."""
+    """Get a single stored prediction with full metadata."""
     try:
         run_uuid = UUID(run_id)
         pred_uuid = UUID(prediction_id)
@@ -655,42 +892,19 @@ async def get_prediction(
     db_service = DatabaseService(db)
     try:
         run = await db_service.get_workflow_run(run_uuid)
-        if run is None:
+        if run is None or run.user_id != user.id:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Workflow run not found.",
             )
-        if run.user_id != user.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Workflow run does not belong to the authenticated user.",
-            )
+        http_request.state.workflow_run_id = str(run_uuid)
 
         prediction = await db_service.get_prediction(pred_uuid)
-        if prediction is None:
+        if prediction is None or prediction.workflow_run_id != run_uuid:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Prediction not found.",
             )
-        if prediction.workflow_run_id != run_uuid:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Prediction does not belong to this workflow run.",
-            )
-
-        return PredictionSummary(
-            id=str(prediction.id),
-            workflow_run_id=str(prediction.workflow_run_id),
-            attempt_no=prediction.attempt_no,
-            prediction=prediction.prediction,
-            confidence=prediction.confidence,
-            prediction_mechanism=prediction.prediction_mechanism,
-            verification_status=(
-                (prediction.prediction_metadata or {}).get("verification_status")
-            ),
-            model_name=prediction.model_name,
-            model_version=prediction.model_version,
-            created_at=prediction.created_at.isoformat(),
-        )
+        return _prediction_detail(prediction)
     finally:
         await db.close()

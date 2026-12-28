@@ -79,8 +79,11 @@ def require_post_prediction_review(
     # Mechanism score
     # ----------------------------------------
 
+    mechanism_score = scores.get("mechanism_score")
     if (
-        scores.get("mechanism_score", 1.0) < 0.20
+        isinstance(mechanism_score, (int, float))
+        and not isinstance(mechanism_score, bool)
+        and mechanism_score < 0.20
         and verifier_retry >= MAX_VERIFIER_RETRIES
     ):
         return {
@@ -93,8 +96,11 @@ def require_post_prediction_review(
     # Context score
     # ----------------------------------------
 
+    context_score = scores.get("context_score")
     if (
-        scores.get("context_score", 1.0) < 0.35
+        isinstance(context_score, (int, float))
+        and not isinstance(context_score, bool)
+        and context_score < 0.35
         and verifier_retry >= MAX_VERIFIER_RETRIES
     ):
         return {

@@ -51,9 +51,24 @@ def _register(client, prefix: str) -> dict:
     )
     assert response.status_code == 201, response.text
     payload = response.json()
+    scoped = client.post(
+        "/auth/api-keys",
+        headers={"X-API-Key": payload["api_key"]["api_key"]},
+        json={
+            "name": "Golden E2E document + prediction key",
+            "scopes": [
+                "predict",
+                "documents:read",
+                "documents:write",
+                "reviews:read",
+                "reviews:write",
+            ],
+        },
+    )
+    assert scoped.status_code == 200, scoped.text
     return {
         "user_id": payload["user"]["id"],
-        "headers": {"X-API-Key": payload["api_key"]["api_key"]},
+        "headers": {"X-API-Key": scoped.json()["api_key"]},
     }
 
 

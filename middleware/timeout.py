@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from uuid import uuid4
 
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
+
+from api.errors import error_payload
+from middleware.logging import get_request_id
 
 
 class RequestTimeoutMiddleware:
@@ -33,8 +37,33 @@ class RequestTimeoutMiddleware:
             )
         except asyncio.TimeoutError:
             if not response_started:
+                state = scope.get("state") or {}
+                request_id = (
+                    (
+                        state.get("request_id")
+                        if isinstance(state, dict)
+                        else None
+                    )
+                    or get_request_id()
+                    or uuid4().hex
+                )
+                workflow_run_id = (
+                    state.get("workflow_run_id")
+                    if isinstance(state, dict)
+                    else None
+                )
                 response = JSONResponse(
                     status_code=504,
-                    content={"detail": "Request timed out."},
+                    content=error_payload(
+                        code="request_timeout",
+                        message="Request timed out.",
+                        details=None,
+                        request_id=request_id,
+                        workflow_run_id=(
+                            str(workflow_run_id)
+                            if workflow_run_id is not None
+                            else None
+                        ),
+                    ),
                 )
                 await response(scope, receive, send)

@@ -12,6 +12,18 @@ from database.service import DatabaseService
 #  secutiry schema : X-APi header 
 api_key_header =APIKeyHeader(name="X-API-Key", auto_error=False)
 
+SUPPORTED_API_KEY_SCOPES = frozenset(
+    {
+        "predict",
+        "validate",
+        "explain",
+        "documents:read",
+        "documents:write",
+        "reviews:read",
+        "reviews:write",
+    }
+)
+
 def hash_api_key(raw_key:str):
     import hashlib
     return hashlib.sha256(raw_key.encode()).hexdigest()
