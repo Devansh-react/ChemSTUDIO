@@ -8,6 +8,7 @@ from uuid import uuid4
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from api.cors import cors_headers_for_origin
 from api.errors import error_payload
 from middleware.logging import get_request_id
 
@@ -52,6 +53,17 @@ class RequestTimeoutMiddleware:
                     if isinstance(state, dict)
                     else None
                 )
+                raw_headers = dict(scope.get("headers") or [])
+                origin = raw_headers.get(b"origin")
+                origin_value = (
+                    origin.decode("latin-1", errors="ignore")
+                    if origin is not None
+                    else None
+                )
+                headers = {
+                    "X-Request-ID": request_id,
+                    **cors_headers_for_origin(origin_value),
+                }
                 response = JSONResponse(
                     status_code=504,
                     content=error_payload(
@@ -65,5 +77,6 @@ class RequestTimeoutMiddleware:
                             else None
                         ),
                     ),
+                    headers=headers,
                 )
                 await response(scope, receive, send)

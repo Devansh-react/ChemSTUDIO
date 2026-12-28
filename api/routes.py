@@ -3,9 +3,10 @@ import json
 import logging
 import os
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -252,7 +253,18 @@ async def predict(
     http_request: Request,
     user: User = Depends(get_current_user),
     api_key_record: ApiKey = Depends(get_api_key_record),
+    idempotency_key_header: str | None = Header(
+        default=None,
+        alias="Idempotency-Key",
+        description=(
+            "Optional client-generated key (1-255 characters after trimming). "
+            "Identical completed requests for the same user replay the stored "
+            "response with Idempotency-Replayed: true for 24 hours."
+        ),
+        examples=["5b0c0c8e-8f6b-4a7e-9d1e-3f1a2b3c4d5e"],
+    ),
 ):
+    del idempotency_key_header  # Documentation parameter; validated below.
     settings = get_settings()
     await enforce_rate_limit(
         bucket="predict",
@@ -668,6 +680,18 @@ async def create_feedback(
                         "errors": ["Corrected prediction must be a string."],
                     },
                 )
+            if not corrected_smiles.strip():
+                raise APIError(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    code="invalid_smiles",
+                    message=(
+                        "Corrected prediction must be a valid SMILES string."
+                    ),
+                    details={
+                        "field": "edited_fields.prediction",
+                        "errors": ["Corrected prediction must not be empty."],
+                    },
+                )
             try:
                 smiles_validation = validate_smiles(corrected_smiles)
             except Exception:
@@ -805,8 +829,26 @@ async def list_feedback_for_run(
     dependencies=[Depends(require_reviews_read_scope)],
 )
 async def list_predictions(
-    limit: int = Query(default=20, ge=1, le=100),
+    limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    workflow_status: (
+        Literal[
+            "initialized",
+            "running",
+            "human_review",
+            "completed",
+            "failed",
+            "cancelled",
+        ]
+        | None
+    ) = Query(
+        default=None,
+        alias="status",
+        description=(
+            "Optional workflow run status filter "
+            "(initialized, running, human_review, completed, failed, cancelled)."
+        ),
+    ),
     user: User = Depends(get_current_user),
 ):
     """List the authenticated user's stored predictions (newest first)."""
@@ -815,13 +857,17 @@ async def list_predictions(
     db_service = DatabaseService(db)
     try:
         predictions, total = await db_service.list_predictions_for_user(
-            user.id, limit=limit, offset=offset
+            user.id,
+            limit=limit,
+            offset=offset,
+            status=workflow_status,
         )
         return PredictionListResponse(
             items=[_prediction_summary(p) for p in predictions],
             total=total,
             limit=limit,
             offset=offset,
+            has_more=(offset + len(predictions)) < total,
         )
     finally:
         await db.close()

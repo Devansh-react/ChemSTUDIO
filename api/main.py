@@ -16,6 +16,7 @@ from sqlalchemy import text
 from Config.provider_keys import ensure_provider_keys
 from Config.settings import get_settings
 from api.auth import get_db_service
+from api.cors import configured_cors_origins
 from api.document_routes import router as document_router
 from api.errors import configure_openapi_error_responses, register_exception_handlers
 from api.routes import router
@@ -75,11 +76,7 @@ Multi-Agent Chemical Reaction Prediction Platform
 """
 )
 
-_cors_origins = [
-    origin.strip()
-    for origin in get_settings().cors_origins.split(",")
-    if origin.strip() and origin.strip() != "*"
-]
+_cors_origins = configured_cors_origins()
 
 app.add_middleware(
     CORSMiddleware,

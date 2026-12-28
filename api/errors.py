@@ -29,7 +29,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from Config.settings import get_settings
+from api.cors import cors_headers_for_origin
 from middleware.logging import get_request_id
 
 logger = logging.getLogger("chemstudio.errors")
@@ -151,20 +151,7 @@ def workflow_run_id_from_request(request: Request) -> str | None:
 
 def _cors_headers(request: Request) -> dict[str, str]:
     """CORS headers for responses generated outside the CORS middleware."""
-    origin = request.headers.get("origin")
-    if not origin:
-        return {}
-    configured = [
-        item.strip()
-        for item in get_settings().cors_origins.split(",")
-        if item.strip() and item.strip() != "*"
-    ]
-    if origin in configured:
-        return {
-            "Access-Control-Allow-Origin": origin,
-            "Vary": "Origin",
-        }
-    return {}
+    return cors_headers_for_origin(request.headers.get("origin"))
 
 
 def error_response(
@@ -180,8 +167,10 @@ def error_response(
     request_id = request_id_from_request(request)
     workflow_run_id = workflow_run_id_from_request(request)
     response_headers = dict(headers or {})
+    # Every error envelope must match its X-Request-ID header even when an
+    # exception response is generated outside the request-context middleware.
+    response_headers.setdefault("X-Request-ID", request_id)
     if include_correlation_headers:
-        response_headers.setdefault("X-Request-ID", request_id)
         for key, value in _cors_headers(request).items():
             response_headers.setdefault(key, value)
     return JSONResponse(
@@ -313,10 +302,217 @@ _OPENAPI_ERROR_DESCRIPTIONS: dict[str, str] = {
 }
 
 
+_X_REQUEST_ID_HEADER = {
+    "description": "Request correlation ID; matches error.request_id in error envelopes.",
+    "schema": {"type": "string"},
+}
+
+_OPENAPI_SUCCESS_EXAMPLES: dict[tuple[str, str, str], dict[str, Any]] = {
+    ("/predict", "post", "200"): {
+        "success": True,
+        "prediction": "CC=O",
+        "confidence": 0.92,
+        "mechanism": "Oxidation",
+        "explanation": "Mock explanation report.",
+        "verification": {
+            "status": "verified",
+            "results": {},
+            "scores": {},
+        },
+        "metadata": {
+            "workflow_run_id": "6b1f7d6e-7a0b-4c57-9f5a-8f0f5c8c9d10",
+            "document_ids": [],
+            "verification_status": "verified",
+            "selection_metadata": {
+                "selection_mode": "legacy_verification",
+            },
+        },
+        "warnings": [],
+    },
+    ("/predictions", "get", "200"): {
+        "items": [
+            {
+                "id": "9c2e4f6a-1b3d-4e5f-8a7b-0c1d2e3f4a5b",
+                "workflow_run_id": "6b1f7d6e-7a0b-4c57-9f5a-8f0f5c8c9d10",
+                "attempt_no": 2,
+                "prediction": "CC=O",
+                "confidence": None,
+                "prediction_mechanism": "Oxidation",
+                "verification_status": "verified",
+                "model_name": "reactiont5v2",
+                "model_version": "1.0",
+                "created_at": "2026-12-28T00:00:00",
+            }
+        ],
+        "total": 1,
+        "limit": 50,
+        "offset": 0,
+        "has_more": False,
+    },
+    ("/predictions/{run_id}/{prediction_id}", "get", "200"): {
+        "id": "9c2e4f6a-1b3d-4e5f-8a7b-0c1d2e3f4a5b",
+        "workflow_run_id": "6b1f7d6e-7a0b-4c57-9f5a-8f0f5c8c9d10",
+        "attempt_no": 2,
+        "prediction": "CC=O",
+        "confidence": None,
+        "prediction_mechanism": "Oxidation",
+        "verification_status": "verified",
+        "model_name": "reactiont5v2",
+        "model_version": "1.0",
+        "created_at": "2026-12-28T00:00:00",
+        "prediction_metadata": {
+            "finalized": True,
+            "verification_status": "verified",
+            "selection_metadata": {
+                "selection_mode": "product_ranking",
+                "fallback_used": False,
+            },
+            "product_ranking": {"candidates": []},
+            "verification_metadata": {"status": "verified"},
+        },
+        "validation_results": {"smiles_validation": True},
+        "validation_score": 0.9,
+        "warnings": [],
+        "completed_at": "2026-12-28T00:00:01",
+    },
+    ("/feedback", "post", "201"): {
+        "id": "5d0b8b9a-2c4e-4f6a-8b7c-1d2e3f4a5b6c",
+        "workflow_run_id": "6b1f7d6e-7a0b-4c57-9f5a-8f0f5c8c9d10",
+        "prediction_id": "9c2e4f6a-1b3d-4e5f-8a7b-0c1d2e3f4a5b",
+        "reviewer_id": "3f9c1d2e-8a4b-4c6d-9e0f-123456789abc",
+        "mode": "post_prediction",
+        "decision": "modify",
+        "comment": "Corrected oxidation product.",
+        "edited_fields": {"prediction": "CCO"},
+        "payload_snapshot": {
+            "prediction_id": "9c2e4f6a-1b3d-4e5f-8a7b-0c1d2e3f4a5b",
+            "prediction": "CC=O",
+        },
+        "created_at": "2026-12-28T00:00:00",
+        "resolved_at": None,
+    },
+    ("/documents/upload", "post", "201"): {
+        "document_id": "9f86d081884c7d659a2feaa0c55ad015",
+        "db_document_id": "3f9c1d2e-8a4b-4c6d-9e0f-123456789abc",
+        "checksum": "9f86d081884c7d659a2feaa0c55ad015",
+        "filename": "paper.pdf",
+        "size_bytes": 12345,
+        "total_pages": 10,
+        "chunks_created": 42,
+        "status": "completed",
+        "ingestion_status": "completed",
+        "indexing_status": "indexed",
+        "indexing_version": "v1",
+        "reused": False,
+        "repaired": False,
+    },
+    ("/documents", "get", "200"): {
+        "items": [
+            {
+                "document_id": "3f9c1d2e-8a4b-4c6d-9e0f-123456789abc",
+                "filename": "paper.pdf",
+                "checksum": "9f86d081884c7d659a2feaa0c55ad015",
+                "file_size_bytes": 12345,
+                "total_pages": 10,
+                "chunk_count": 42,
+                "ingestion_status": "completed",
+                "indexing_status": "indexed",
+                "indexing_version": "v1",
+                "deletion_status": "active",
+                "created_at": "2026-12-28T00:00:00",
+                "updated_at": "2026-12-28T00:00:00",
+            }
+        ],
+        "total": 1,
+        "limit": 50,
+        "offset": 0,
+    },
+}
+
+
+def _openapi_error_examples(
+    path: str, status_code: str
+) -> dict[str, dict[str, Any]]:
+    code = error_code_for_status(int(status_code))
+    message = default_error_message(int(status_code))
+    details: Any = None
+    if status_code == "422":
+        details = [
+            {
+                "field": "reactants",
+                "message": "Field required",
+                "type": "missing",
+            }
+        ]
+    examples = {
+        "default": {
+            "summary": code,
+            "value": error_payload(
+                code=code,
+                message=message,
+                details=details,
+                request_id="client-correlation-id",
+                workflow_run_id=None,
+            ),
+        }
+    }
+    if path == "/predict" and status_code == "400":
+        examples["invalid_idempotency_key"] = {
+            "summary": "invalid_idempotency_key",
+            "value": error_payload(
+                code="invalid_idempotency_key",
+                message="Idempotency-Key header must not be empty.",
+                details=None,
+                request_id="client-correlation-id",
+                workflow_run_id=None,
+            ),
+        }
+    if path == "/predict" and status_code == "409":
+        examples["idempotency_key_conflict"] = {
+            "summary": "idempotency_key_conflict",
+            "value": error_payload(
+                code="idempotency_key_conflict",
+                message=(
+                    "Idempotency-Key was already used with a different "
+                    "request payload."
+                ),
+                details=None,
+                request_id="client-correlation-id",
+                workflow_run_id=None,
+            ),
+        }
+        examples["idempotency_request_in_progress"] = {
+            "summary": "idempotency_request_in_progress",
+            "value": error_payload(
+                code="idempotency_request_in_progress",
+                message=(
+                    "A request with this Idempotency-Key is currently being "
+                    "processed."
+                ),
+                details=None,
+                request_id="client-correlation-id",
+                workflow_run_id=None,
+            ),
+        }
+    if path == "/feedback" and status_code == "400":
+        examples["invalid_smiles"] = {
+            "summary": "invalid_smiles",
+            "value": error_payload(
+                code="invalid_smiles",
+                message="Corrected prediction must be a valid SMILES string.",
+                details={
+                    "field": "edited_fields.prediction",
+                    "errors": ["Invalid SMILES syntax."],
+                },
+                request_id="client-correlation-id",
+                workflow_run_id=None,
+            ),
+        }
+    return examples
+
+
 def configure_openapi_error_responses(app) -> None:
     """Document the standardized error envelope in the generated OpenAPI."""
-    from fastapi.openapi.utils import get_openapi
-
     from schemas.response import ErrorEnvelope
 
     base_openapi = app.openapi
@@ -332,31 +528,71 @@ def configure_openapi_error_responses(app) -> None:
             schemas.setdefault(name, definition)
         schemas["ErrorEnvelope"] = envelope
 
-        error_response = {
-            "description": "Error",
-            "content": {
-                "application/json": {
-                    "schema": {
-                        "$ref": "#/components/schemas/ErrorEnvelope"
-                    }
-                }
-            },
-        }
         for path, path_item in (schema.get("paths") or {}).items():
             # Readiness/liveness probes intentionally return service-specific
             # payloads (not the error envelope) with their 503 status.
-            if path == "/health" or path.startswith("/health/"):
-                continue
-            for operation in path_item.values():
+            is_health = path == "/health" or path.startswith("/health/")
+            for method, operation in path_item.items():
                 if not isinstance(operation, dict):
                     continue
                 responses = operation.setdefault("responses", {})
+                for status_code, response in responses.items():
+                    if not str(status_code).startswith("2"):
+                        continue
+                    if not isinstance(response, dict):
+                        continue
+                    headers = response.setdefault("headers", {})
+                    headers.setdefault("X-Request-ID", _X_REQUEST_ID_HEADER)
+                    if path == "/predict" and method == "post" and str(status_code) == "200":
+                        headers.setdefault(
+                            "Idempotency-Replayed",
+                            {
+                                "description": (
+                                    "Present with value true when the stored "
+                                    "completed response was replayed."
+                                ),
+                                "schema": {"type": "string", "enum": ["true"]},
+                            },
+                        )
+                    example_key = (path, method, str(status_code))
+                    example = _OPENAPI_SUCCESS_EXAMPLES.get(example_key)
+                    if example is not None:
+                        media = response.setdefault("content", {}).setdefault(
+                            "application/json", {}
+                        )
+                        media.setdefault(
+                            "examples",
+                            {
+                                "example": {
+                                    "summary": "Example response",
+                                    "value": example,
+                                }
+                            },
+                        )
+                if is_health:
+                    continue
                 for status_code, description in (
                     _OPENAPI_ERROR_DESCRIPTIONS.items()
                 ):
+                    headers = {"X-Request-ID": _X_REQUEST_ID_HEADER}
+                    if status_code == "429":
+                        headers["Retry-After"] = {
+                            "description": "Seconds to wait before retrying.",
+                            "schema": {"type": "integer", "minimum": 1},
+                        }
                     responses[status_code] = {
                         "description": description,
-                        "content": error_response["content"],
+                        "headers": headers,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                },
+                                "examples": _openapi_error_examples(
+                                    path, status_code
+                                ),
+                            }
+                        },
                     }
         app.openapi_schema = schema
         return schema

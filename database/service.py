@@ -884,20 +884,24 @@ class DatabaseService:
         self,
         user_id: UUID,
         *,
-        limit: int = 20,
+        limit: int = 50,
         offset: int = 0,
+        status: Optional[str] = None,
     ) -> tuple[List[Prediction], int]:
         """Return a user-scoped page of predictions and the total count."""
+        filters = [WorkflowRun.user_id == user_id]
+        if status is not None:
+            filters.append(WorkflowRun.status == status)
         async with self.db.session() as session:
             total = await session.scalar(
                 select(func.count(Prediction.id))
                 .join(WorkflowRun, WorkflowRun.id == Prediction.workflow_run_id)
-                .where(WorkflowRun.user_id == user_id)
+                .where(*filters)
             )
             result = await session.execute(
                 select(Prediction)
                 .join(WorkflowRun, WorkflowRun.id == Prediction.workflow_run_id)
-                .where(WorkflowRun.user_id == user_id)
+                .where(*filters)
                 .order_by(
                     Prediction.created_at.desc(),
                     Prediction.id.desc(),
