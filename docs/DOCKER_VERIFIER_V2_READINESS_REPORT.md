@@ -83,7 +83,10 @@ Host-side focused regression coverage:
 ## Remaining issues
 
 1. The full repository suite was attempted but the existing API test batch
-   stalled without a result summary. It is not reported as passed.
+   did not reach a result summary within the bounded run. Collection enters
+   `api.routes` and imports `agents.retriever` → `tools.retrieval.RAG_tool` →
+   `tools.retrieval.pdf_loader` → `sentence_transformers`/PyTorch DLL loading
+   on Windows. It is not reported as passed; no test failure was observed.
 2. The model service is external to this image; its availability must be
    supplied through `DOCKER_REACTION_T5V2_ENDPOINT` in another environment.
 3. Generic literature prose is not promoted to a trusted reference unless an
