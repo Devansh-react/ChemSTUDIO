@@ -11,11 +11,10 @@ from tools.chemistry.RDKit_tool import (
 from tools.verification.Context_verifier import (
     verify_prediction_with_context
 )
-
-from tools.verification.mechaism_verifier import (
-    validate_mechanism
+from tools.verification.product_correctness import (
+    classify_product_correctness,
 )
-
+from tools.verification.reference_pipeline import resolve_reference_evidence
 
 _CANDIDATE_METADATA_KEYS = (
     "candidate_validation",
@@ -370,8 +369,8 @@ def _legacy_selected_candidate_summary(
 @dataclass
 class ValidationResults:
     smiles_validation: bool = False
-    # ``None`` means the check is advisory / not applicable because the client
-    # did not supply a mechanism. It is never reported as a failure.
+    # Mechanism validation is intentionally not part of product verification.
+    # Mechanism inference remains a separate advisory workflow stage.
     retrieved_context_validation: bool | None = None
     mechanism_validation: bool | None = None
 
@@ -414,6 +413,13 @@ def verifier_agent(state: State):
 
     if not original_prediction:
 
+        correctness = classify_product_correctness(
+            state,
+            predicted_smiles=original_prediction,
+            structural_validation_status="FAIL",
+            structural_validation_reason="The predicted product is empty.",
+        )
+
         selection_metadata = {
             "selection_mode": "empty_prediction",
             "selection_source": None,
@@ -439,6 +445,10 @@ def verifier_agent(state: State):
             "status": "unverified",
             "mode": "empty_prediction",
             "product_validation": False,
+            "correctness": correctness,
+            "chemical_correctness_status": correctness["correctness_label"].lower(),
+            "chemical_correctness_advisory": correctness["correctness_reason"],
+            **correctness,
             "fallback_used": False,
             "fallback_reason": None,
             "verification_error": "prediction is empty",
@@ -458,11 +468,15 @@ def verifier_agent(state: State):
             "validation_results": {
                 "product_validation": False,
                 "retrieved_context_validation": False,
-                "mechanism_validation": False
+                "mechanism_validation": None,
+                "correctness_label": correctness["correctness_label"],
+                "structural_validation_status": correctness[
+                    "structural_validation_status"
+                ],
             },
             "validation_scores": {
                 "context_score": 0.0,
-                "mechanism_score": 0.0
+                "mechanism_score": None
             },
             "warnings": warnings,
             "status": "unverified",
@@ -471,6 +485,7 @@ def verifier_agent(state: State):
             "selected_candidate": None,
             "selection_metadata": selection_metadata,
             "verification_metadata": verification_metadata,
+            "correctness_result": correctness,
         }
 
     selection_attempts: list[dict[str, Any]] = []
@@ -693,87 +708,64 @@ def verifier_agent(state: State):
                 confidence
             )
         )
-        context_value = 0.0
-        if isinstance(
-            raw_score,
-            (float, int)
-        ):
-            context_value = float(
-                raw_score
+        if isinstance(raw_score, (float, int)):
+            context_score = float(raw_score)
+            validation.retrieved_context_validation = context_score >= 0.25
+            context_validation_status = (
+                "passed"
+                if validation.retrieved_context_validation
+                else "failed"
             )
-        context_score = context_value
-        validation.retrieved_context_validation = (
-            context_value >= 0.25
-        )
-        context_validation_status = (
-            "passed"
-            if validation.retrieved_context_validation
-            else "failed"
-        )
+        else:
+            context_validation_status = "unavailable"
+            context_validation_advisory = (
+                "LLM context validation was unavailable; no context score "
+                "was used as evidence of correctness."
+            )
 
-    # ==========================
-    # Mechanism Validation
-    # ==========================
-    # Mechanism input is optional and advisory. When absent, no default
-    # mechanism is invented and validate_mechanism is not called with an
-    # empty string. The check is reported as not applicable instead of a
-    # verification failure.
-    reactant = (
-        state.get(
-            "canonical_smiles"
-        )
-        or state.get(
-            "smiles",
-            ""
-        )
-    )
-
-    conditions = state.get(
-        "conditions",
-        {}
-    )
-
+    # Mechanism validation was removed from product verification. The
+    # deterministic mechanism_inference agent remains available as separate
+    # advisory metadata and never gates product selection or verification.
     mechanism_validation_status = "not_applicable"
-    mechanism_validation_advisory: str | None = (
-        None
-        if mechanism_supplied
-        else (
-            "Mechanism was not supplied; mechanism validation is advisory "
-            "and was not run."
-        )
+    mechanism_validation_advisory = (
+        "Mechanism validation is not part of product verification; use "
+        "mechanism_inference for advisory classification."
     )
-    if mechanism_supplied:
-        raw_mechanism_score = (
-            validate_mechanism(
-                reactant,
-                conditions,
-                prediction_mechanism,
-                output,
-                retrieved_context
-            )
-        )
-        mechanism_value = 0.0
-        if isinstance(
-            raw_mechanism_score,
-            (float, int)
-        ):
-            mechanism_value = float(
-                raw_mechanism_score
-            )
-        mechanism_score = mechanism_value
-        validation.mechanism_validation = (
-            mechanism_value >= 0.50
-        )
-        mechanism_validation_status = (
-            "passed"
-            if validation.mechanism_validation
-            else "failed"
-        )
 
     product_validation = bool(
         verification_status == "verified"
         and validation.smiles_validation
         and reaction_valid
+    )
+
+    if not validation.smiles_validation:
+        structural_status = "FAIL"
+        structural_reason = "The predicted product failed SMILES/RDKit validation."
+    elif product_validation:
+        structural_status = "PASS"
+        structural_reason = None
+    elif selected_candidate is not None:
+        structural_status = "FAIL"
+        structural_reason = (
+            verification_error or "The selected candidate failed structural validation."
+        )
+    else:
+        structural_status = "UNKNOWN"
+        structural_reason = (
+            verification_error
+            or "Structural validation output was unavailable."
+        )
+
+    reference_update = resolve_reference_evidence(
+        state,
+        predicted_product_smiles=final_prediction,
+    )
+    correctness_state = {**state, **reference_update}
+    correctness = classify_product_correctness(
+        correctness_state,
+        predicted_smiles=final_prediction,
+        structural_validation_status=structural_status,
+        structural_validation_reason=structural_reason,
     )
 
     selection_metadata = {
@@ -827,6 +819,12 @@ def verifier_agent(state: State):
             validation.retrieved_context_validation
         ),
         "mechanism_validation": validation.mechanism_validation,
+        "correctness_label": correctness["correctness_label"],
+        "structural_validation_status": correctness[
+            "structural_validation_status"
+        ],
+        "reference_available": correctness["reference_available"],
+        "reference_match": correctness["reference_match"],
     }
     validation_scores = {
         "context_score": context_score,
@@ -837,6 +835,10 @@ def verifier_agent(state: State):
         "status": verification_status,
         "mode": mode,
         "product_validation": product_validation,
+        "correctness": correctness,
+        "chemical_correctness_status": correctness["correctness_label"].lower(),
+        "chemical_correctness_advisory": correctness["correctness_reason"],
+        **correctness,
         "fallback_used": fallback_used,
         "fallback_reason": fallback_reason,
         "verification_error": verification_error,
@@ -858,6 +860,13 @@ def verifier_agent(state: State):
         "mechanism_validation_advisory": mechanism_validation_advisory,
         "retrieved_context_validation_status": context_validation_status,
         "retrieved_context_validation_advisory": context_validation_advisory,
+        "reference_evidence": reference_update["reference_evidence"],
+        "reference_evidence_extraction": reference_update[
+            "reference_evidence_extraction"
+        ],
+        "reference_evidence_judgements": reference_update[
+            "reference_evidence_judgements"
+        ],
     }
 
     # ==========================
@@ -888,4 +897,12 @@ def verifier_agent(state: State):
         "selection_metadata": selection_metadata,
 
         "verification_metadata": verification_metadata,
+        "correctness_result": correctness,
+        "reference_evidence": reference_update["reference_evidence"],
+        "reference_evidence_extraction": reference_update[
+            "reference_evidence_extraction"
+        ],
+        "reference_evidence_judgements": reference_update[
+            "reference_evidence_judgements"
+        ],
     }

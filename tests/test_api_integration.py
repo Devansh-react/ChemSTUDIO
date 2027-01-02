@@ -547,7 +547,7 @@ def test_predict_end_to_end_with_persistence(
     assert body["mechanism"] == "Oxidation"
     assert body["explanation"] == "Mock explanation report."
     assert body["verification"]["results"]["product_validation"] is True
-    assert body["verification"]["scores"]["mechanism_score"] == pytest.approx(0.9)
+    assert body["verification"]["scores"]["mechanism_score"] is None
     # Legacy fake-predictor metadata has no candidate list: ProductRanker
     # emits an empty ranking and the verifier keeps the legacy verified path.
     assert body["verification"]["status"] == "verified"

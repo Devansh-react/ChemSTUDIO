@@ -335,6 +335,7 @@ class SupervisorAgent:
             "selected_candidate": state.get("selected_candidate"),
             "selection_metadata": state.get("selection_metadata"),
             "verification_metadata": state.get("verification_metadata"),
+            "correctness_result": state.get("correctness_result"),
             "verification_status": state.get("verification_status"),
             "product_ranking": state.get("product_ranking"),
             "product_ranking_version": state.get("product_ranking_version"),

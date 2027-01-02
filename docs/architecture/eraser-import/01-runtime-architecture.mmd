@@ -53,7 +53,6 @@ flowchart LR
     Predictor -. rejected remote product or fallback path .-> LLM["Configured LLM"]
     Verifier --> ChemCheck["RDKit product + reaction checks"]
     Verifier --> ContextCheck["Context verifier"]
-    Verifier --> MechanismCheck["Mechanism verifier"]
     Explainer --> LLM
 
     Auth --> Postgres[("PostgreSQL + pgvector<br/>users / api_keys / documents / pages / chunks / embeddings / manifests<br/>cleanup_jobs / workflow_runs / workflow_steps / predictions / audit_logs")]

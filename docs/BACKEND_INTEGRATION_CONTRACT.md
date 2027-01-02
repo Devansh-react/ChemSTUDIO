@@ -655,7 +655,7 @@ When deploying the frontend on another origin, add that exact scheme+host+port t
 
 Client identity for rate limiting uses the first `X-Forwarded-For` address when present, otherwise the socket peer address. Deploy behind a trusted proxy that overwrites/validates `X-Forwarded-For`; otherwise clients can spoof the header to evade per-IP limits. Note that audit records also derive client IP from this header.
 
-Retry behavior (server-side): `MAX_PREDICTOR_RETRIES` (3), `MAX_RETRIEVER_RETRIES` (2), `MAX_VERIFIER_RETRIES` (2), `MAX_WORKFLOW_RETRIES` (5). Mechanism validation threshold remains `>= 0.50` when a mechanism is supplied.
+Retry behavior (server-side): `MAX_PREDICTOR_RETRIES` (3), `MAX_RETRIEVER_RETRIES` (2), `MAX_VERIFIER_RETRIES` (2), `MAX_WORKFLOW_RETRIES` (5). Mechanism validation is not part of product verification; `mechanism_validation` and `mechanism_score` are retained as `null` compatibility fields, and deterministic mechanism inference is advisory only.
 
 ---
 

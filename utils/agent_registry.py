@@ -25,7 +25,6 @@ from tools.prediction.Rxn_predict_tool import ReactionPredictor
 from tools.verification.Context_verifier import (
     verify_prediction_with_context as context_verifier,
 )
-from tools.verification.mechaism_verifier import validate_mechanism
 from tools.Human_in_loop.human_review import human_review_agent
 
 from middleware.limits import (
@@ -106,13 +105,12 @@ AGENT_REGISTRY = {
     },
 
     "verifier": {
-        "description": "Validates predicted product, mechanism and retrieved context.",
+        "description": "Validates the predicted product and optional retrieved context.",
         "callable": verifier,
         "prompt": verifier_prompt,
         "tools": [
             RDKit_tool,
-            context_verifier,
-            validate_mechanism
+            context_verifier
         ],
         "middleware": [
             {

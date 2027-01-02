@@ -71,23 +71,6 @@ def require_human_review(state: State) -> InterruptDecision:
         }
 
     # -----------------------------------------
-    # Mechanism score
-    # -----------------------------------------
-
-    mechanism_score = scores.get("mechanism_score")
-    if (
-        isinstance(mechanism_score, (int, float))
-        and not isinstance(mechanism_score, bool)
-        and mechanism_score < 0.20
-        and verifier_retry >= MAX_VERIFIER_RETRIES
-    ):
-        return {
-            "interrupt": True,
-            "mode": "post_prediction",
-            "reason": "low_mechanism_score"
-        }
-
-    # -----------------------------------------
     # Context score
     # -----------------------------------------
 

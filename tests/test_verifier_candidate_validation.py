@@ -84,9 +84,6 @@ def _mock_auxiliary_verifiers(monkeypatch):
     monkeypatch.setattr(
         verifier, "verify_prediction_with_context", lambda *a, **k: 1.0
     )
-    monkeypatch.setattr(
-        verifier, "validate_mechanism", lambda *a, **k: 1.0
-    )
 
 
 def test_verifier_accepts_valid_selected_candidate():

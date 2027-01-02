@@ -538,11 +538,9 @@ def test_prediction_happy_path_contract(
     assert body["verification"]["results"] == {
         "product_validation": True,
         "retrieved_context_validation": True,
-        "mechanism_validation": True,
+        "mechanism_validation": None,
     }
-    assert body["verification"]["scores"]["mechanism_score"] == pytest.approx(
-        0.9
-    )
+    assert body["verification"]["scores"]["mechanism_score"] is None
     assert body["verification"]["scores"]["context_score"] == pytest.approx(0.9)
     assert body["metadata"]["document_ids"] == [FAKE_DOCUMENT_ID]
     assert body["metadata"]["ingestion_results"][0]["success"] is True

@@ -1,4 +1,10 @@
+import logging
+import math
+
 from utils.llm import call_llm
+
+
+logger = logging.getLogger(__name__)
 
 
 def validate_mechanism(reactant: str, condition: dict, mechanism: str, ouptut: str, context: list):
@@ -43,9 +49,14 @@ def validate_mechanism(reactant: str, condition: dict, mechanism: str, ouptut: s
         score = response.content if hasattr(response, 'content') else str(response)
 
         if isinstance(score, str):
-            return float(score.strip())
-        else:
-            return 0.5
-    except Exception:
-        return 0.5
-    
+            score = float(score.strip())
+        if not isinstance(score, (int, float)) or not math.isfinite(float(score)):
+            logger.warning("llm_mechanism_validation_invalid_score")
+            return None
+        return float(score)
+    except Exception as error:
+        logger.warning(
+            "llm_mechanism_validation_unavailable error_type=%s",
+            type(error).__name__,
+        )
+        return None

@@ -88,6 +88,15 @@ def _prediction_request_hash(request: PredictionRequest) -> str:
 
 
 def _prediction_summary(prediction: Prediction) -> PredictionSummary:
+    prediction_metadata = prediction.prediction_metadata or {}
+    verification_metadata = prediction_metadata.get("verification_metadata")
+    verification_metadata = (
+        verification_metadata if isinstance(verification_metadata, dict) else {}
+    )
+    correctness_label = (
+        verification_metadata.get("correctness_label")
+        or (prediction.validation_results or {}).get("correctness_label")
+    )
     return PredictionSummary(
         id=str(prediction.id),
         workflow_run_id=str(prediction.workflow_run_id),
@@ -96,8 +105,9 @@ def _prediction_summary(prediction: Prediction) -> PredictionSummary:
         confidence=prediction.confidence,
         prediction_mechanism=prediction.prediction_mechanism,
         verification_status=(
-            (prediction.prediction_metadata or {}).get("verification_status")
+            prediction_metadata.get("verification_status")
         ),
+        correctness_label=correctness_label,
         model_name=prediction.model_name,
         model_version=prediction.model_version,
         created_at=prediction.created_at.isoformat(),
@@ -529,12 +539,20 @@ def _build_prediction_response(result: dict) -> PredictionResponse:
         "verification_status": result.get("verification_status"),
         "mechanism_inference": result.get("mechanism_inference"),
         "confidence_assessment": result.get("confidence_assessment"),
+        "correctness": result.get("correctness_result")
+        or (result.get("verification_metadata") or {}).get("correctness"),
     }
     validation_results = result.get("validation_results") or {}
     product_valid = validation_results.get("product_validation", True)
+    correctness = result.get("correctness_result") or {}
+    correctness_label = correctness.get("correctness_label")
 
     return PredictionResponse(
-        success=result["status"] == "completed" and bool(product_valid),
+        success=(
+            result["status"] == "completed"
+            and bool(product_valid)
+            and correctness_label != "INCORRECT"
+        ),
         prediction=result.get("prediction"),
         confidence=result.get("confidence"),
         mechanism=result.get("mechanism"),
@@ -543,6 +561,7 @@ def _build_prediction_response(result: dict) -> PredictionResponse:
             "status": result.get("verification_status"),
             "results": result.get("validation_results"),
             "scores": result.get("validation_scores"),
+            "correctness": correctness,
         },
         metadata=metadata,
         warnings=result.get("warnings", []),

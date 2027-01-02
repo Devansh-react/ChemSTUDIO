@@ -1,0 +1,86 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg15
+    environment:
+      POSTGRES_DB: chem_process_studio
+      POSTGRES_USER: chemstudio
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-chemstudio_dev}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/chem_process_studio_schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chemstudio -d chem_process_studio"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: chemstudio:verifier-v2
+    environment:
+      CHEMSTUDIO_HOST: 0.0.0.0
+      CHEMSTUDIO_PORT: 8000
+      DATABASE_URL: postgresql+psycopg://chemstudio:${POSTGRES_PASSWORD:-chemstudio_dev}@postgres:5432/chem_process_studio
+      REDIS_URL: redis://redis:6379/0
+      # The model is an external service in the existing architecture. The
+      # Docker-specific endpoint must not inherit a host-run localhost URL.
+      REACTION_T5V2_ENDPOINT: ${DOCKER_REACTION_T5V2_ENDPOINT:-http://host.docker.internal:8000}
+      REACTION_T5V2_TIMEOUT: ${REACTION_T5V2_TIMEOUT:-60}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-fastembed}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
+      EMBEDDING_MODEL_REVISION: ${EMBEDDING_MODEL_REVISION:-bge-small-en-v1.5-v1}
+      EMBEDDING_DIMENSION: ${EMBEDDING_DIMENSION:-384}
+      REQUIRE_LLM_API_KEYS: ${REQUIRE_LLM_API_KEYS:-0}
+      NEMOTRON_API_KEY: ${NEMOTRON_API_KEY:-}
+      NEMOTRON_MODEL: ${NEMOTRON_MODEL:-nvidia/nemotron-3-ultra}
+      NEMOTRON_BASE_URL: ${NEMOTRON_BASE_URL:-https://integrate.api.nvidia.com/v1}
+      MISTRAL_API_KEY: ${MISTRAL_API_KEY:-}
+      MISTRAL_MODEL: ${MISTRAL_MODEL:-open-mistral-7b}
+      MISTRAL_BASE_URL: ${MISTRAL_BASE_URL:-https://api.mistral.ai/v1}
+      CHEMSTUDIO_UPLOAD_DIRECTORY: /app/database/uploads
+      UPLOAD_DIRECTORY: /app/database/uploads
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "${CHEMSTUDIO_PORT:-8000}:8000"
+    volumes:
+      - chemstudio_uploads:/app/database/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8000/health/live',timeout=4); p=json.load(r); raise SystemExit(0 if r.status == 200 and p.get('status') == 'ok' else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  # Explicit names preserve the volumes created by database/docker-compose.yml.
+  postgres_data:
+    name: database_postgres_data
+  redis_data:
+    name: database_redis_data
+  chemstudio_uploads:

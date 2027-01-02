@@ -17,7 +17,7 @@ if __name__ == "__main__":
     config = uvicorn.Config(
         "api.main:app",
         host=os.getenv("CHEMSTUDIO_HOST", "127.0.0.1"),
-        port=int(os.getenv("CHEMSTUDIO_PORT", "8000")),
+        port=int(os.getenv("CHEMSTUDIO_PORT", "8001")),
     )
     server = uvicorn.Server(config)
 

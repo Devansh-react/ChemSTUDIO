@@ -513,20 +513,18 @@ def test_prediction_uses_document_scope_and_never_fabricates(
 ):
     from rdkit import Chem
 
-    # The LLM fallback and the LLM-based verifier are independent features with
-    # their own tests. Disable/fail them fast here so this test measures the
-    # reaction-model integration instead of external provider latency.
+    # The LLM fallback and explanation are independent features with their own
+    # tests. Disable/fail them fast here so this test measures the reaction
+    # model integration instead of external provider latency.
     monkeypatch.setenv("ENABLE_LLM_PREDICTION_FALLBACK", "0")
 
     import agents.explainer as explainer
     import tools.verification.Context_verifier as context_verifier
-    import tools.verification.mechaism_verifier as mechanism_verifier
 
     def _llm_unavailable(*_args, **_kwargs):
         raise RuntimeError("LLM providers disabled for the Golden E2E test.")
 
     monkeypatch.setattr(context_verifier, "call_llm", _llm_unavailable)
-    monkeypatch.setattr(mechanism_verifier, "call_llm", _llm_unavailable)
     monkeypatch.setattr(explainer, "call_llm", _llm_unavailable)
 
     reactions = _load_json(REACTIONS_PATH)
