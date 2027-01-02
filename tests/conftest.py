@@ -39,6 +39,10 @@ os.environ["PDF_CONTEXT_ALLOWED_ROOTS"] = str(PROJECT_ROOT)
 # Tests that exercise cleanup schedule and assert job state; let them drive the
 # worker explicitly instead of racing a background poll loop.
 os.environ["CLEANUP_WORKER_ENABLED"] = "false"
+# Keep tests deterministic when the developer's .env contains a live endpoint.
+# Individual tests that need T5v2 explicitly set this variable with monkeypatch.
+os.environ["REACTION_T5V2_ENDPOINT"] = ""
+os.environ["MODEL_ENDPOINT"] = ""
 
 import pytest
 

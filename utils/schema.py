@@ -103,6 +103,12 @@ class ReactionState(TypedDict):
     # RRF ranking, and cross-encoder reranker information.
     retrieved_context: List[Dict[str, Any]]
 
+    # Explicit, upstream-trusted reference evidence.  Ordinary retrieved
+    # chunks are not references unless they carry the trust and provenance
+    # markers consumed by the correctness classifier.
+    reference_evidence: List[Dict[str, Any]]
+    reference_product: Optional[Any]
+
 
     # ------------------------------------------------------
     # Prediction Output
@@ -158,6 +164,11 @@ class ReactionState(TypedDict):
     # Explicit verification outcome, mode, selected candidate, and attempts.
     verification_metadata: Optional[Dict[str, Any]]
     verification_status: Optional[Literal["verified", "unverified"]]
+
+    # Authoritative chemical-correctness result.  This is intentionally
+    # separate from legacy verification_status, which remains structural /
+    # provenance compatibility state.
+    correctness_result: Optional[Dict[str, Any]]
 
     # ------------------------------------------------------
     # Mechanism Inference Output

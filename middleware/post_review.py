@@ -60,6 +60,17 @@ def require_post_prediction_review(
             "reason": "product_validation_failed"
         }
 
+    if (
+        results.get("correctness_label") == "INCORRECT"
+        and results.get("reference_match") == "MISMATCH"
+        and predictor_retry >= MAX_PREDICTOR_RETRIES
+    ):
+        return {
+            "interrupt": True,
+            "mode": "post_prediction",
+            "reason": "trusted_reference_mismatch",
+        }
+
     # ----------------------------------------
     # Low confidence
     # ----------------------------------------
@@ -73,23 +84,6 @@ def require_post_prediction_review(
             "interrupt": True,
             "mode": "post_prediction",
             "reason": "low_confidence"
-        }
-
-    # ----------------------------------------
-    # Mechanism score
-    # ----------------------------------------
-
-    mechanism_score = scores.get("mechanism_score")
-    if (
-        isinstance(mechanism_score, (int, float))
-        and not isinstance(mechanism_score, bool)
-        and mechanism_score < 0.20
-        and verifier_retry >= MAX_VERIFIER_RETRIES
-    ):
-        return {
-            "interrupt": True,
-            "mode": "post_prediction",
-            "reason": "low_mechanism_score"
         }
 
     # ----------------------------------------

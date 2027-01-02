@@ -1,9 +1,8 @@
 """Mechanism input is optional and advisory throughout verification/retries.
 
-Absent mechanism must not call the mechanism verifier with an empty string,
-must not be reported as a verification failure, and must not trigger
-predictor or retriever retries. Supplied mechanisms keep the existing
-``>= 0.50`` validation threshold and retry behavior.
+Mechanism validation is removed from product verification. It must not be
+called, scored, or trigger predictor/reviewer decisions. Deterministic
+mechanism inference remains a separate advisory workflow stage.
 """
 
 from __future__ import annotations
@@ -39,7 +38,6 @@ def test_absent_mechanism_is_advisory_not_a_failure(monkeypatch, mechanism):
             "mechanism/context verifier must not run without a mechanism"
         )
 
-    monkeypatch.setattr(verifier, "validate_mechanism", _unexpected)
     monkeypatch.setattr(verifier, "verify_prediction_with_context", _unexpected)
 
     state = _prediction_state(
@@ -73,21 +71,14 @@ def test_absent_mechanism_is_advisory_not_a_failure(monkeypatch, mechanism):
     assert require_human_review(next_state)["interrupt"] is False
 
 
-def test_supplied_mechanism_keeps_existing_validation_behavior(monkeypatch):
+def test_supplied_mechanism_does_not_run_mechanism_validation(monkeypatch):
     calls: list[tuple] = []
 
     def _context_score(mechanism, context, confidence):
         calls.append(("context", mechanism))
         return 0.8
 
-    def _mechanism_score(reactant, conditions, mechanism, output, context):
-        calls.append(("mechanism", mechanism))
-        return 0.75
-
-    monkeypatch.setattr(
-        verifier, "verify_prediction_with_context", _context_score
-    )
-    monkeypatch.setattr(verifier, "validate_mechanism", _mechanism_score)
+    monkeypatch.setattr(verifier, "verify_prediction_with_context", _context_score)
 
     state = _prediction_state(
         mechanism="Oxidation",
@@ -96,25 +87,22 @@ def test_supplied_mechanism_keeps_existing_validation_behavior(monkeypatch):
     result = verifier.verifier_agent(state)
 
     assert ("context", "Oxidation") in calls
-    assert ("mechanism", "Oxidation") in calls
-    assert result["validation_results"]["mechanism_validation"] is True
+    assert ("mechanism", "Oxidation") not in calls
+    assert result["validation_results"]["mechanism_validation"] is None
     assert result["validation_results"]["retrieved_context_validation"] is True
-    assert result["validation_scores"]["mechanism_score"] == pytest.approx(0.75)
+    assert result["validation_scores"]["mechanism_score"] is None
     assert result["validation_scores"]["context_score"] == pytest.approx(0.8)
 
     metadata = result["verification_metadata"]
-    assert metadata["mechanism_validation_status"] == "passed"
+    assert metadata["mechanism_validation_status"] == "not_applicable"
     assert metadata["retrieved_context_validation_status"] == "passed"
-    assert metadata["mechanism_validation_advisory"] is None
+    assert metadata["mechanism_validation_advisory"]
     assert metadata["retrieved_context_validation_advisory"] is None
 
 
-def test_supplied_low_mechanism_score_still_fails_and_retries(monkeypatch):
+def test_supplied_mechanism_score_is_not_used_for_retries(monkeypatch):
     monkeypatch.setattr(
         verifier, "verify_prediction_with_context", lambda *a, **k: 0.9
-    )
-    monkeypatch.setattr(
-        verifier, "validate_mechanism", lambda *a, **k: 0.49
     )
 
     state = _prediction_state(
@@ -123,16 +111,15 @@ def test_supplied_low_mechanism_score_still_fails_and_retries(monkeypatch):
     )
     result = verifier.verifier_agent(state)
 
-    assert result["validation_results"]["mechanism_validation"] is False
-    assert result["validation_scores"]["mechanism_score"] == pytest.approx(0.49)
+    assert result["validation_results"]["mechanism_validation"] is None
+    assert result["validation_scores"]["mechanism_score"] is None
     assert (
         result["verification_metadata"]["mechanism_validation_status"]
-        == "failed"
+        == "not_applicable"
     )
 
     next_state = dict(state)
     next_state.update(result)
     decision = should_retry_prediction(next_state)
-    assert decision["retry"] is True
-    assert decision["target"] == "predictor"
-    assert decision["reason"] == "Mechanism validation failed."
+    assert decision["retry"] is False
+    assert decision["target"] == "none"

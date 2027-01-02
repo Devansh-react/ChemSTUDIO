@@ -47,15 +47,12 @@ def _mock_auxiliary_llms(
         "agents.explainer.call_llm",
         lambda prompt: SimpleNamespace(content="Mock explanation report."),
     )
-    # No literature context is attached in these API fixtures; stub the
-    # context/mechanism verifier scores so the workflow exercises one
-    # prediction pass instead of unrelated retriever retries.
+    # No literature context is attached in these API fixtures; stub context
+    # evidence so the workflow exercises one prediction pass instead of
+    # unrelated retriever retries. Mechanism validation is removed from the
+    # product-verification path.
     monkeypatch.setattr(
         "agents.verifier.verify_prediction_with_context",
-        lambda *args, **kwargs: 1.0,
-    )
-    monkeypatch.setattr(
-        "agents.verifier.validate_mechanism",
         lambda *args, **kwargs: 1.0,
     )
 
@@ -309,7 +306,7 @@ def test_end_to_end_ranker_selected_candidate_becomes_api_prediction(
     assert body["verification"]["status"] == "verified"
     assert body["verification"]["results"]["product_validation"] is True
     assert body["verification"]["results"]["retrieved_context_validation"] is True
-    assert body["verification"]["results"]["mechanism_validation"] is True
+    assert body["verification"]["results"]["mechanism_validation"] is None
 
     metadata = body["metadata"]
     # Legacy Phase 2 metadata and original selection are preserved.

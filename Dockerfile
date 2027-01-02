@@ -61,4 +61,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD python -c "import json, os, urllib.request; port = os.getenv('CHEMSTUDIO_PORT', '8000'); response = urllib.request.urlopen(f'http://127.0.0.1:{port}/health/live', timeout=4); payload = json.load(response); raise SystemExit(0 if response.status == 200 and payload.get('status') == 'ok' else 1)"
 
-CMD ["python", "-m", "api"]
+CMD ["python", "scripts/docker_entrypoint.py"]

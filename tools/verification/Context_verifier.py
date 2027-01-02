@@ -1,9 +1,15 @@
+import logging
+import math
+
 from utils.llm import call_llm
 from typing import List, Dict, Optional
 
+
+logger = logging.getLogger(__name__)
+
 def verify_prediction_with_context(prediction_mechanism: str, retrived_context: List[Dict], confidence: Optional[float] = None):
     if not prediction_mechanism or not retrived_context:
-        return 0.0
+        return None
     prompt = f"""
     You are an expert organic chemist.
 
@@ -49,8 +55,16 @@ def verify_prediction_with_context(prediction_mechanism: str, retrived_context: 
             try:
                 score = float(score.strip())
             except ValueError:
-                score = 0.0
+                logger.warning("llm_context_verification_invalid_score")
+                return None
 
-        return score
-    except Exception:
-        return 0.0
+        if not isinstance(score, (int, float)) or not math.isfinite(float(score)):
+            logger.warning("llm_context_verification_invalid_score")
+            return None
+        return float(score)
+    except Exception as error:
+        logger.warning(
+            "llm_context_verification_unavailable error_type=%s",
+            type(error).__name__,
+        )
+        return None

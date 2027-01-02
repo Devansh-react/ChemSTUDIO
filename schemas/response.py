@@ -67,7 +67,8 @@ class PredictionResponse(BaseModel):
         ...,
         description=(
             "Verification status, validation results, and validation scores. "
-            "Verified is structural/provenance verification, not chemical truth."
+            "Verified is structural/provenance verification, not chemical truth; "
+            "correctness is separately reported as CORRECT, INCORRECT, or UNCERTAIN."
         ),
     )
     metadata: Dict[str, Any] = Field(
@@ -109,6 +110,14 @@ class PredictionSummary(BaseModel):
     prediction: str = Field(..., examples=["CC=O"])
     confidence: Optional[float] = Field(default=None, examples=[0.92])
     prediction_mechanism: Optional[str] = Field(default=None, examples=["Oxidation"])
+    correctness_label: Optional[str] = Field(
+        default=None,
+        description=(
+            "Authoritative product correctness label: CORRECT, INCORRECT, "
+            "or UNCERTAIN."
+        ),
+        examples=["UNCERTAIN"],
+    )
     verification_status: Optional[str] = Field(
         default=None,
         description="Persisted verification status (verified or unverified).",

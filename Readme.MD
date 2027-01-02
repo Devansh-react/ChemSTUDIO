@@ -66,11 +66,14 @@ The current workflow is structured as follows:
 
 7. Verifier agent evaluates the predicted result
    - The verifier checks whether the predicted product is valid with RDKit.
-   - It also scores how well the predicted mechanism and context align with the retrieved evidence.
-   - The verification output is stored as validation results and validation scores.
+   - Retrieved-context checks are advisory when a mechanism is supplied; the
+     removed LLM mechanism verifier is not called or scored.
+   - The verification output stores structural product validation, optional
+     context evidence, and an explicit chemical-correctness uncertainty note.
 
 8. Retry and post-review middleware can change the path
-   - Product/mechanism validation failures or low confidence can retry from the predictor; weak retrieved-context validation can retry from the retriever.
+   - Product validation failures or low confidence can retry from the
+     predictor; weak retrieved-context validation can retry from the retriever.
    - When its post-review predicates are met, middleware adds a human-review recommendation warning. It does not currently invoke the registered `human_review` agent.
 
 9. Explainer agent produces the final narrative report
@@ -163,7 +166,6 @@ flowchart LR
     Predictor -. rejected remote product or fallback path .-> LLM["Configured LLM"]
     Verifier --> ChemCheck["RDKit product + reaction checks"]
     Verifier --> ContextCheck["Context verifier"]
-    Verifier --> MechanismCheck["Mechanism verifier"]
     Explainer --> LLM
 
     Auth --> Postgres[("PostgreSQL + pgvector<br/>users / api_keys / documents / pages / chunks / embeddings / manifests<br/>cleanup_jobs / workflow_runs / workflow_steps / predictions / audit_logs")]

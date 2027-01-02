@@ -83,31 +83,30 @@ def should_retry_prediction(state: State) -> RetryDecision:
             "reason": "Product validation failed."
         }
 
-    # ---------------------------------------------------
-    # Mechanism validation
-    # ---------------------------------------------------
-    # Mechanism validation may be None (not applicable because no mechanism
-    # was supplied). Only an explicit failure triggers a retry.
-
-    if results.get("mechanism_validation") is False:
-
+    # A trusted reference mismatch is chemically meaningful and may justify
+    # the existing bounded predictor regeneration path.  Missing or
+    # ambiguous evidence must never trigger a retry loop.
+    if (
+        results.get("correctness_label") == "INCORRECT"
+        and results.get("reference_match") == "MISMATCH"
+    ):
         if predictor_retry >= MAX_PREDICTOR_RETRIES:
             return {
                 "retry": False,
                 "target": "none",
-                "reason": "Maximum predictor retries exceeded."
+                "reason": "Maximum predictor retries exceeded after reference mismatch.",
             }
-
         return {
             "retry": True,
             "target": "predictor",
-            "reason": "Mechanism validation failed."
+            "reason": "Trusted reference mismatch; bounded regeneration is available.",
         }
 
     # ---------------------------------------------------
     # Retrieved context validation
     # ---------------------------------------------------
-    # Likewise, None means context validation was advisory (no mechanism).
+    # None means context validation was advisory (no supplied mechanism or
+    # unavailable context evidence).
 
     if results.get("retrieved_context_validation") is False:
 

@@ -71,11 +71,6 @@ def _stub_auxiliary_verifiers(monkeypatch):
         "verify_prediction_with_context",
         lambda *args, **kwargs: 1.0,
     )
-    monkeypatch.setattr(
-        verifier_module,
-        "validate_mechanism",
-        lambda *args, **kwargs: 1.0,
-    )
 
 
 def _validation_details(canonical: str | None, valid: bool, reasons=None):
@@ -1066,11 +1061,11 @@ def _api_result(*, ranked_selection: bool) -> dict[str, Any]:
         "validation_results": {
             "product_validation": ranked_selection,
             "retrieved_context_validation": True,
-            "mechanism_validation": True,
+            "mechanism_validation": None,
         },
         "validation_scores": {
             "context_score": 1.0,
-            "mechanism_score": 1.0,
+            "mechanism_score": None,
         },
         "warnings": [] if ranked_selection else [
             "Product validation failed: no ranked candidate passed verification; "
